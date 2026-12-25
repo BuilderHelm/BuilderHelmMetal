@@ -5,8 +5,8 @@ import MetalRuntime
 /// Times one clip repeatedly, then shows which kernels take the time.
 enum ModelBenchmark {
     private static let repetitions = 20
-    /// The GPU slows down when it has nothing to do, as between two dictations.
-    private static let pause = 5.0
+    /// The GPU slows down when it has nothing to do, as between two dictations. In seconds.
+    private static let pause = 5
     private static let pausedRepetitions = 5
 
     static func run(modelFolder: URL, audio: URL) throws {
@@ -32,13 +32,19 @@ enum ModelBenchmark {
             format: "  decoder   %7.2f ms   %d tokens, %.2f ms each", decoder, results[0].tokens.count,
             decoder / Double(max(1, results[0].tokens.count))))
 
-        let paused = try (0..<pausedRepetitions).map { _ in
-            Thread.sleep(forTimeInterval: pause)
-            return try engine.transcribe(samples, language: nil, isVerbatim: true).timing.total.seconds * 1000
-        }.sorted()
-        print(String(
-            format: "  after a pause of %.0f s  %.2f ms (%.2f to %.2f)", pause, paused[pausedRepetitions / 2],
-            paused[0], paused[pausedRepetitions - 1]))
+        for staysReady in [false, true] {
+            let paused = try (0..<pausedRepetitions).map { _ in
+                for _ in 0..<pause {
+                    if staysReady { try engine.wake() }
+                    Thread.sleep(forTimeInterval: 1)
+                }
+                return try engine.transcribe(samples, language: nil, isVerbatim: true).timing.total.seconds * 1000
+            }.sorted()
+            print(String(
+                format: "  after a pause of %d s%@  %.2f ms (%.2f to %.2f)", pause,
+                staysReady ? ", kept ready" : "            ", paused[pausedRepetitions / 2],
+                paused[0], paused[pausedRepetitions - 1]))
+        }
         print(String(format: "  GPU memory  %.2f GB", Double(context.device.currentAllocatedSize) / 1e9))
 
         let profiles = try (0..<10).compactMap { _ in try engine.profile(samples, position: 30) }

@@ -10,7 +10,7 @@ struct BHMetal {
           info                  Show whether this Mac can run the Metal engines
           inspect <folder>      Check a converted model and show what it contains
           transcribe <folder> <audio file>…
-                                Transcribe 16 kHz mono files of up to 35 seconds
+                                Transcribe audio files of any length and format
           evaluate <folder> <manifest.jsonl> <output.jsonl>
                                 Transcribe every clip of a manifest, for scoring
           benchmark model <folder> <audio file>
