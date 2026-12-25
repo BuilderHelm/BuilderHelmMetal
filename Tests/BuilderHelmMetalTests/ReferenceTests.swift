@@ -3,37 +3,41 @@ import MetalRuntime
 import Testing
 @testable import BuilderHelmMetal
 
-private let sharedContext = try? MetalContext()
+private struct Reference: Decodable, Sendable {
+    struct Transcript: Decodable, Sendable {
+        let tokens: [Int32]
+        /// Where the official model found two tokens equally likely, so that rounding decides.
+        let ties: [Int]
 
-/// The model folders these tests need, created by the scripts in Tools/. Git ignores them.
-private enum LocalModels {
-    static let folder = URL(filePath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Models")
-
-    static let available = ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0"].filter { model in
-        [converted(model, "float16"), reference(model)].allSatisfy {
-            FileManager.default.fileExists(atPath: $0.appending(path: "manifest.json").path)
+        /// Whether the tokens are the same, or differ only from a tie on.
+        func matches(_ actual: some Collection<Int32>) -> Bool {
+            let difference = zip(tokens, actual).enumerated().first { $1.0 != $1.1 }?.offset
+            guard let difference else { return tokens.count == actual.count }
+            return ties.contains(difference)
         }
     }
-
-    static func converted(_ model: String, _ precision: String) -> URL {
-        folder.appending(path: "converted/\(model)-\(precision)")
-    }
-
-    static func reference(_ model: String) -> URL { folder.appending(path: "reference/\(model)") }
-}
-
-private struct Reference: Decodable, Sendable {
     struct Clip: Decodable, Sendable {
         let clip: String
         let language: String
         let promptTokens: [Int32]
         let tokens: [Int32]
         let text: String
+        let clean: Transcript
+        /// Verbatim, with the language left to the model.
+        let detected: Transcript
         let detailed: Bool
     }
+    /// Several clips joined into one recording that is too long for the model.
+    struct Recording: Decodable, Sendable {
+        let name: String
+        let clips: [String]
+        let language: String?
+        let partLengths: [Int]
+        let parts: [Transcript]
+        let text: String
+    }
     let clips: [Clip]
+    let recordings: [Recording]
 }
 
 /// Compares the engine with what Cohere's official implementation computes for the same audio.
@@ -101,11 +105,47 @@ struct ReferenceTests {
             folder: LocalModels.reference(model), device: context.device)
         let engine = try CohereEngine(modelFolder: LocalModels.converted(model, "float16"), context: context)
         for clip in reference.metadata.clips {
-            let audio = LocalModels.folder.appending(path: "source/\(model)/tests/audio/\(clip.clip).wav")
             let result = try engine.transcribe(
-                try AudioFile.read(audio), language: clip.language, isVerbatim: true, addsDither: false)
+                try AudioFile.read(LocalModels.audio(model, clip.clip)), language: clip.language, isVerbatim: true, addsDither: false)
             #expect(result.tokens == clip.tokens, "\(clip.clip): \(result.text)")
             #expect(result.text == clip.text, "\(clip.clip)")
+        }
+    }
+
+    @Test("clean mode and language detection give the official tokens", arguments: LocalModels.available)
+    func modes(model: String) throws {
+        let context = try #require(sharedContext)
+        let reference = try TensorArchive<Reference>(
+            folder: LocalModels.reference(model), device: context.device)
+        let engine = try CohereEngine(modelFolder: LocalModels.converted(model, "float16"), context: context)
+        for clip in reference.metadata.clips {
+            let samples = try AudioFile.read(LocalModels.audio(model, clip.clip))
+            let clean = try engine.transcribe(samples, language: clip.language, isVerbatim: false, addsDither: false)
+            #expect(clip.clean.matches(clean.tokens), "\(clip.clip), clean: \(clean.text)")
+            let detected = try engine.transcribe(samples, language: nil, isVerbatim: true, addsDither: false)
+            #expect(clip.detected.matches(detected.tokens), "\(clip.clip), detected: \(detected.text)")
+        }
+    }
+
+    @Test("long recordings are split and joined as in the official implementation", arguments: LocalModels.available)
+    func recordings(model: String) throws {
+        let context = try #require(sharedContext)
+        let reference = try TensorArchive<Reference>(
+            folder: LocalModels.reference(model), device: context.device)
+        let engine = try CohereEngine(modelFolder: LocalModels.converted(model, "float16"), context: context)
+        for recording in reference.metadata.recordings {
+            let samples = try recording.clips.flatMap { try AudioFile.read(LocalModels.audio(model, $0)) }
+            #expect(CohereLongAudio.split(samples).map(\.count) == recording.partLengths, "\(recording.name)")
+            let result = try engine.transcribe(
+                samples, language: recording.language, isVerbatim: true, addsDither: false)
+            let end = engine.description.architecture.tokens.end
+            let parts = result.tokens.split(separator: end).map { $0 + [end] }
+            try #require(parts.count == recording.parts.count)
+            for (index, part) in recording.parts.enumerated() {
+                #expect(part.matches(parts[index]), "\(recording.name), part \(index)")
+            }
+            let texts = recording.parts.map { engine.tokenizer.text(for: $0.tokens) }
+            #expect(CohereLongAudio.join(texts, language: recording.language) == recording.text, "\(recording.name)")
         }
     }
 

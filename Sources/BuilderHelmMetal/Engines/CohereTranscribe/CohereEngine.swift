@@ -8,27 +8,29 @@ package final class CohereEngine {
         "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
     ]
     package static let sampleRate = CohereAudioFeatures.sampleRate
-    package static let maximumSamples = CohereEncoder.maximumFeatureFrames * CohereAudioFeatures.hopLength
+    /// Shorter audio can't hold a word.
+    private static let minimumSamples = sampleRate / 5
 
     package struct Result: Sendable {
         package let text: String
-        /// The tokens after the prompt, including the one that ends the transcript.
+        /// The tokens after the prompt, including the one that ends the transcript. Long audio has
+        /// several transcripts, one after the other.
         package let tokens: [Int32]
         package let timing: Timing
     }
 
     /// Wall-clock time spent on each stage.
     package struct Timing: Sendable {
-        package let features: Duration
-        package let encoder: Duration
-        package let decoder: Duration
+        package fileprivate(set) var features = Duration.zero
+        package fileprivate(set) var encoder = Duration.zero
+        package fileprivate(set) var decoder = Duration.zero
         package var total: Duration { features + encoder + decoder }
     }
 
     let context: MetalContext
     let encoder: CohereEncoder
     let decoder: CohereDecoder
-    let audioFeatures = CohereAudioFeatures(maximumSamples: maximumSamples)
+    let audioFeatures = CohereAudioFeatures(maximumSamples: CohereLongAudio.maximumSamples)
     let tokenizer: CohereTokenizer
     let description: CohereModelDescription
     private let waker: GPUWaker
@@ -55,48 +57,86 @@ package final class CohereEngine {
         tokenizer = try CohereTokenizer(
             file: modelFolder.appending(path: archive.metadata.tokenizer.file),
             vocabularySize: decoderShape.vocabularySize, start: archive.metadata.architecture.tokens.start)
-        waker = try GPUWaker(context: context)
+        waker = try GPUWaker(context: context, weights: weights.tensor("encoder.outputNorm"))
         featureMemory = try context.makeTensor(
             shape: [CohereEncoder.maximumFeatureFrames, CohereAudioFeatures.melBins], elementType: .float16)
         scores = try context.makeTensor(shape: [1, decoderShape.vocabularySize], elementType: .float16)
     }
 
-    /// Transcribes up to 35 seconds of 16 kHz mono audio, with samples between -1 and 1.
+    /// Transcribes 16 kHz mono audio of any length, with samples between -1 and 1.
     ///
     /// - Parameters:
     ///   - language: One of `languages`, or nil to let the model detect it.
     ///   - isVerbatim: Keeps fillers and repetitions. Otherwise the model leaves them out.
-    package func transcribe(_ samples: [Float], language: String?, isVerbatim: Bool) throws -> Result {
-        try transcribe(samples, language: language, isVerbatim: isVerbatim, addsDither: true)
+    ///   - checkCancellation: Called before each part of the audio and each token. An error it throws ends the
+    ///     transcription. The engine can be used again right away.
+    package func transcribe(
+        _ samples: [Float], language: String?, isVerbatim: Bool, checkCancellation: () throws -> Void = {}
+    ) throws -> Result {
+        try transcribe(
+            samples, language: language, isVerbatim: isVerbatim, addsDither: true, checkCancellation: checkCancellation)
     }
 
-    func transcribe(_ samples: [Float], language: String?, isVerbatim: Bool, addsDither: Bool) throws -> Result {
+    func transcribe(
+        _ samples: [Float], language: String?, isVerbatim: Bool, addsDither: Bool,
+        checkCancellation: () throws -> Void = {}
+    ) throws -> Result {
+        let prompt = try tokenizer.prompt(language: language, isVerbatim: isVerbatim)
+        var texts: [String] = [], tokens: [Int32] = [], timing = Timing()
+        for part in CohereLongAudio.split(samples) {
+            try checkCancellation()
+            let clip = part.count == samples.count ? samples : Array(samples[part])
+            guard try containsSpeech(clip, prompt: prompt, timing: &timing) else { continue }
+            let written = try transcribeClip(
+                clip, prompt: prompt, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
+            tokens += written
+            texts.append(tokenizer.text(for: written))
+        }
+        return Result(text: CohereLongAudio.join(texts, language: language), tokens: tokens, timing: timing)
+    }
+
+    /// Whether a very short clip is worth transcribing.
+    ///
+    /// The model invents words for short clips without speech, such as an accidental press of a
+    /// key. With silence added it rarely does, but then it misses more of the real words. So the
+    /// clip with silence only shows whether there is speech.
+    private func containsSpeech(_ samples: [Float], prompt: [Int32], timing: inout Timing) throws -> Bool {
+        guard samples.count >= Self.minimumSamples else { return false }
+        guard samples.count < Self.sampleRate else { return true }
+        let padded = samples + [Float](repeating: 0, count: Self.sampleRate - samples.count)
+        // An empty transcript can start with a lone space, so one token isn't enough.
+        let tokens = try transcribeClip(padded, prompt: prompt, addsDither: true, maximumTokens: 2, timing: &timing)
+        return !tokenizer.text(for: tokens).isEmpty
+    }
+
+    /// Runs the model on up to 35 seconds of audio.
+    private func transcribeClip(
+        _ samples: [Float], prompt: [Int32], addsDither: Bool, maximumTokens: Int = CohereDecoder.maximumTokens,
+        timing: inout Timing, checkCancellation: () throws -> Void = {}
+    ) throws -> [Int32] {
         let clock = ContinuousClock()
         let started = clock.now
-        guard samples.count <= Self.maximumSamples else {
-            throw MetalRuntimeError.invalidShape("\(samples.count) samples, the limit is \(Self.maximumSamples)")
-        }
         try waker.wake(context)
-        let features = try makeFeatures(samples, addsDither: addsDither)
+        guard let features = try makeFeatures(samples, addsDither: addsDither) else { return [] }
         let extracted = clock.now
-        guard let features else {
-            return Result(
-                text: "", tokens: [], timing: Timing(features: extracted - started, encoder: .zero, decoder: .zero))
-        }
-        let prompt = try tokenizer.prompt(language: language, isVerbatim: isVerbatim)
         let encoding = try context.submit("encoder") { recorder in
             let output = try encoder.record(in: recorder, features: features)
             try decoder.recordMemory(in: recorder, encoderOutput: output)
         }
         var encoded = extracted
-        let tokens = try generate(prompt: prompt) {
+        let tokens = try generate(prompt: prompt, maximumTokens: maximumTokens, checkCancellation: checkCancellation) {
             try encoding.wait()
             encoded = clock.now
         }
-        let text = tokenizer.text(for: tokens)
-        return Result(
-            text: text, tokens: tokens,
-            timing: Timing(features: extracted - started, encoder: encoded - extracted, decoder: clock.now - encoded))
+        timing.features += extracted - started
+        timing.encoder += encoded - extracted
+        timing.decoder += clock.now - encoded
+        return tokens
+    }
+
+    /// Makes the GPU ready for a transcription that is about to start. See `GPUWaker`.
+    package func wake() throws {
+        try waker.wake(context)
     }
 
     /// GPU time per kernel.
@@ -151,7 +191,9 @@ package final class CohereEngine {
     /// can be queued before the CPU knows any of the tokens.
     ///
     /// - Parameter waitForEncoder: Called once the first steps are queued behind the encoder.
-    private func generate(prompt: [Int32], waitForEncoder: () throws -> Void) throws -> [Int32] {
+    private func generate(
+        prompt: [Int32], maximumTokens: Int, checkCancellation: () throws -> Void, waitForEncoder: () throws -> Void
+    ) throws -> [Int32] {
         // Allocated for each clip: steps left over from the previous clip may still be running.
         let sequence = try context.makeTensor(
             shape: [CohereDecoder.maximumTokens], elementType: .int32,
@@ -162,7 +204,7 @@ package final class CohereEngine {
         /// Queues the step that writes token `prompt.count + submitted`.
         func submitStep() throws {
             let target = prompt.count + submitted
-            guard target < CohereDecoder.maximumTokens else { return }
+            guard submitted < maximumTokens, target < CohereDecoder.maximumTokens else { return }
             let rows = submitted == 0 ? prompt.count : 1
             steps.append(try context.submit("decoder") { recorder in
                 try recordStep(
@@ -176,6 +218,7 @@ package final class CohereEngine {
         try waitForEncoder()
         var tokens: [Int32] = []
         while tokens.count < steps.count {
+            try checkCancellation()
             try steps[tokens.count].wait()
             let token: [Int32] = try sequence.view([1], offset: prompt.count + tokens.count).values()
             tokens += token

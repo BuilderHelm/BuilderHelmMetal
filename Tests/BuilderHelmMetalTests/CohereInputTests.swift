@@ -65,4 +65,43 @@ struct CohereInputTests {
         #expect(tokenizer.text(for: [7, 8, 9, 10, 11, 0, 99, -1]) == "Hello café")
         #expect(tokenizer.text(for: []) == "")
     }
+
+    private static let limit = CohereLongAudio.maximumSamples
+
+    @Test("audio up to the limit stays in one part", arguments: [0, 1, 480_001, limit])
+    func shortAudio(count: Int) {
+        #expect(CohereLongAudio.split([Float](repeating: 0.5, count: count)) == [0..<count])
+    }
+
+    @Test("long audio is split at the quietest point of the last five seconds")
+    func splitting() {
+        var samples = [Float](repeating: 0.5, count: 95 * 16_000)
+        // Quieter, but too early to be used.
+        for index in 16_000..<32_000 { samples[index] = 0 }
+        let quiet = [31 * 16_000 + 3200, (31 + 33) * 16_000 + 3200]
+        for start in quiet { for index in start..<start + 1600 { samples[index] = 0.01 } }
+        #expect(CohereLongAudio.split(samples) == [0..<quiet[0], quiet[0]..<quiet[1], quiet[1]..<samples.count])
+    }
+
+    @Test("no part is too long, and the last one isn't too short", arguments: [1, 1600, 31_999, 32_000, 40_000, 560_001])
+    func partLengths(excess: Int) {
+        var random = SystemRandomNumberGenerator()
+        // Quietest at the very end, which must not tempt it into a tiny last part.
+        let count = Self.limit + excess
+        let samples = (0..<count).map { Float.random(in: -1...1, using: &random) * (1 - Float($0) / Float(count)) }
+        let parts = CohereLongAudio.split(samples)
+        #expect(parts.first?.lowerBound == 0 && parts.last?.upperBound == count)
+        #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound })
+        #expect(parts.allSatisfy { $0.count <= Self.limit && $0.count >= 32_000 })
+    }
+
+    @Test("parts are joined as the language is written")
+    func joining() {
+        #expect(CohereLongAudio.join(["One.", "", "Two."], language: "en") == "One. Two.")
+        #expect(CohereLongAudio.join(["One.", "Two."], language: nil) == "One. Two.")
+        #expect(CohereLongAudio.join(["今日は。", "Swiftです。"], language: "ja") == "今日は。Swiftです。")
+        #expect(CohereLongAudio.join(["今日は晴れです。", "明日はTokyoへ。"], language: nil) == "今日は晴れです。明日はTokyoへ。")
+        #expect(CohereLongAudio.join(["안녕하세요.", "반갑습니다."], language: nil) == "안녕하세요. 반갑습니다.")
+        #expect(CohereLongAudio.join(["", ""], language: nil) == "")
+    }
 }
