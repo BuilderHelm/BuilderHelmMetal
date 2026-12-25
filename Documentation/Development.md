@@ -49,18 +49,55 @@ After changing `archive.py`, update the fixture that the Swift tests read. `Tool
 
 ## Accuracy
 
-Word error rate on all 647 clips of the FLEURS English test set, in verbatim mode. "Official" is Cohere's implementation in Transformers with the original weights.
+`testsets.py` downloads three public test sets, `bhmetal evaluate` transcribes one, and `score.py` compares the transcripts with the reference texts. `check.py` transcribes the same sets with Cohere's implementation.
 
-| Model | Official | Engine, `float16` | Engine, `int8` | Engine, `int8-int4` |
+```bash
+cd Tools
+uv run --group validation testsets.py languages noise talks             # 8.5 GB
+../.build/release/bhmetal evaluate ../Models/converted/cohere-transcribe-2.0-nano-int8-int4 ../Models/testsets/languages.jsonl engine.jsonl
+uv run check.py cohere-transcribe-2.0-nano --manifest ../Models/testsets/languages.jsonl --output .
+uv run --group validation score.py ../Models/testsets/languages.jsonl cohere-transcribe-2.0-nano-original.jsonl engine.jsonl
+```
+
+The tables show word error rates in verbatim mode, or character error rates for Chinese, Japanese and Korean. "Official" is Cohere's implementation in Transformers with the original weights.
+
+The FLEURS test set in 14 languages, 9,898 clips:
+
+| Language | 2.0, official | `float16` | `int8-int4` | Nano, official | `float16` | `int8-int4` |
+|---|---|---|---|---|---|---|
+| Arabic | 9.20% | 9.20% | 9.11% | 10.34% | 10.32% | 10.37% |
+| Chinese | 6.82% | 6.82% | 6.83% | 8.81% | 8.84% | 8.87% |
+| Dutch | 3.54% | 3.55% | 3.57% | 5.11% | 5.11% | 5.13% |
+| English | 2.92% | 2.92% | 2.90% | 3.93% | 3.93% | 3.95% |
+| French | 3.12% | 3.12% | 3.11% | 4.73% | 4.72% | 4.73% |
+| German | 2.71% | 2.71% | 2.71% | 4.10% | 4.09% | 4.06% |
+| Greek | 4.38% | 4.37% | 4.41% | 7.72% | 7.71% | 7.73% |
+| Italian | 1.36% | 1.36% | 1.37% | 1.92% | 1.89% | 1.89% |
+| Japanese | 2.30% | 2.29% | 2.31% | 4.25% | 4.24% | 4.22% |
+| Korean | 4.00% | 4.00% | 3.98% | 4.71% | 4.71% | 4.64% |
+| Polish | 2.81% | 2.81% | 2.75% | 5.79% | 5.77% | 5.82% |
+| Portuguese | 2.87% | 2.87% | 2.90% | 3.72% | 3.72% | 3.79% |
+| Spanish | 2.23% | 2.23% | 2.25% | 2.92% | 2.91% | 2.92% |
+| Vietnamese | 3.65% | 3.65% | 3.63% | 6.40% | 6.37% | 6.33% |
+| **Average** | 3.71% | 3.71% | 3.70% | 5.32% | 5.31% | 5.32% |
+
+The engine matches the official implementation, and the smaller weights change no language by more than 0.10 points.
+
+English FLEURS clips mixed with noise from offices and homes, and 11 TED talks of up to 25 minutes:
+
+| Test | 2.0, `float16` | `int8-int4` | Nano, `float16` | `int8-int4` |
 |---|---|---|---|---|
-| 2.0 | 3.24% | 3.27% | 3.27% | 3.27% |
-| Nano | 3.99% | 4.01% | 4.00% | 4.01% |
+| Speech 10 dB louder than the noise | 3.67% | 3.63% | 5.13% | 5.26% |
+| Speech 5 dB louder | 6.49% | 6.49% | 8.93% | 9.04% |
+| As loud as the noise | 15.14% | 14.79% | 19.95% | 19.91% |
+| TED talks | 1.96% | 1.95% | 2.08% | 2.05% |
 
-The 95% interval of every difference includes zero. The engine's dither differs from the official one, which changes a few words either way. With dither off on both sides, the `float16` engine produces the official tokens on all 28 clips Cohere publishes, in 14 languages.
+Things to know about these numbers:
 
-Joined into recordings of ten minutes, the same clips give 3.13% for 2.0 and 4.50% for Nano with the `int8-int4` models. Nano sometimes skips a sentence in them, and the `float16` model skips mostly the same ones, so this isn't caused by the smaller weights. These recordings change speakers every ten seconds, unlike most real ones.
-
-To score another set, run `bhmetal evaluate`, which writes one transcript per line for the scoring tool of your choice.
+- **Brackets count.** Both models sometimes put a spoken aside in brackets. The usual normalizers delete text in brackets, so `score.py` removes the brackets first. Published rates that skip this step aren't comparable.
+- **Dither changes a few words.** The engine's dither differs from the official one. With dither off on both sides, the `float16` engine produces the official tokens on all 28 clips Cohere publishes.
+- **Nano can get stuck.** It repeats one word until the limit in 1 of the 9,898 clips. The official implementation does the same on that clip. 2.0 never did.
+- **Nano can skip a phrase in long audio.** It left out eight words in the 2.5 hours of talks.
 
 ## Benchmarks
 
@@ -68,20 +105,26 @@ Close other GPU-heavy apps and connect the Mac to power.
 
 - `benchmark model` times one clip: each stage, each kernel, and a transcription after a pause of five seconds, with and without keeping the model ready.
 - `benchmark multiply` reports GPU time for matrix products alone, so it is an upper bound on what an engine can reach, not a transcription speed.
+- `benchmark endurance` dictates random clips for as many minutes as you ask, with pauses and cancellations. It fails when a clip's transcript changes, and reports speed, memory and thermal state.
 - `evaluate` reports the speed over a whole set of clips.
 
 Results on an M5 with macOS 27 and the `int8-int4` models:
 
 | | 2.0 | Nano |
 |---|---|---|
-| Speed, 100 FLEURS English clips | 130 times real time | 367 times real time |
-| Median time per clip | 69 ms | 25 ms |
-| 10-second clip after a pause of 5 s | 137 ms | 56 ms |
-| The same after `prepare()` | 86 ms | 42 ms |
+| Speed, 100 FLEURS English clips | 127 times real time | 360 times real time |
+| Median time per clip | 71 ms | 26 ms |
+| 10-second clip after a pause of 5 s | 135 ms | 58 ms |
+| The same after `prepare()` | 87 ms | 42 ms |
 | One hour of audio | 28 s | 10 s |
 | GPU memory | 2.18 GB | 0.49 GB |
+| Energy for one hour of audio | 0.29 Wh | 0.09 Wh |
 
 Without `prepare()`, the time after a pause varies by several milliseconds between runs. The table shows the median of seven runs.
+
+The energy is what the whole Mac used above its idle power of 13 W. Keeping a model ready with `prepare()` added nothing measurable.
+
+With the `float16` models, the speeds are 69 and 165 times real time. After 15 minutes of `benchmark endurance` with either model, speed was within 2% of the start, memory hadn't grown (225 MB for 2.0, 206 MB for Nano), and no transcript had changed.
 
 ## Source policy
 
