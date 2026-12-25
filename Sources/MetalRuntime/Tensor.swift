@@ -2,14 +2,14 @@ import Foundation
 import Metal
 
 /// How one tensor element is stored.
-package enum ElementType: String, CaseIterable, Sendable {
-    case float32, float16, int8
+package enum ElementType: String, CaseIterable, Decodable, Sendable {
+    case float32, float16, int32, int8
     /// Signed, two elements per byte, with the lower-indexed element in the low four bits.
     case int4
 
     package var bitWidth: Int {
         switch self {
-        case .float32: 32
+        case .float32, .int32: 32
         case .float16: 16
         case .int8: 8
         case .int4: 4
