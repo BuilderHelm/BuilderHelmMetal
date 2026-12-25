@@ -9,7 +9,7 @@ The diagram shows the planned design. Edit it by opening [architecture.excalidra
 | Module | Responsibility | Status |
 |---|---|---|
 | `MetalRuntime` | GPU device, memory, weight files, kernels, command recording and timing, and operations such as attention and convolution. Shared by every engine and unaware of any model. | Working |
-| `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | The Cohere engine transcribes clips of up to 35 seconds. No public API yet |
+| `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | `CohereTranscribe` transcribes audio of any length |
 | `bhmetal` | Command-line tool for transcription and benchmarks. | `transcribe`, `evaluate`, `inspect`, `info`, `benchmark model` and `benchmark multiply` |
 | `Tools/` | Python scripts that convert models and create reference outputs. Never shipped. | Done for both models |
 
@@ -44,6 +44,21 @@ The decoder writes one token at a time, so each step multiplies one row by every
 - The encoder's first layer starts while the CPU records the others.
 - Two decoder steps are always queued. Each reads its input token from the memory where the step before it wrote it. When the transcript ends, the queued step is wasted.
 - An idle GPU takes milliseconds to get going. `GPUWaker` starts a trivial kernel as soon as a clip arrives, while the CPU computes the audio features.
+- Within three seconds of a model's last use, macOS unmaps its weights from the GPU. Mapping them again takes 14 ms for Nano and about 45 ms for 2.0 on an M5. After `prepare()`, the engine touches the weights once a second, which keeps them mapped until the transcription. About 12 ms remain, because the GPU also lowers its clock speed when it has nothing to do.
+
+### Long audio is split like in the official implementation
+
+The model takes up to 35 seconds. `CohereLongAudio` ends each part at the quietest 100 ms of its last five seconds, and joins the transcripts with a space, or without one in Chinese and Japanese. There is one difference: the last part is never shorter than two seconds, because the model does badly on tiny clips.
+
+### Very short clips are checked for speech
+
+The model invents words for short clips without speech, such as "Thank you." after an accidental press of a key. With silence added up to one second it rarely does, but then it gets fewer real words right. For clips of less than a second, the engine therefore runs the model on the padded clip first, only to see whether it finds speech, and takes the words from the original clip. Clips of less than 0.2 seconds are never transcribed.
+
+This was tuned on 331 single words and 728 snippets without speech, cut from the published clips or generated. On 190 other snippets, the quiet start of FLEURS clips, invented text went from 121 (Nano) and 131 (2.0) to none. The check cost one of the 100 words each model had right.
+
+### The public API runs one transcription at a time
+
+`CohereTranscribe` does all work on its own serial queue, because waiting for the GPU would block Swift's shared threads. Cancelling the task stops the transcription at the next token. Work the GPU has already started finishes first: at most 129 ms in 30 tries with 2.0 on an M5, and 28 ms with Nano.
 
 ### The Cohere engine follows the official model step by step
 
