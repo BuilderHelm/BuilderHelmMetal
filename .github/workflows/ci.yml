@@ -47,4 +47,4 @@ jobs:
         with:
           cache-dependency-glob: Tools/uv.lock
       - name: Tests
-        run: uv run --locked pytest
+        run: uv run --locked --group validation pytest
