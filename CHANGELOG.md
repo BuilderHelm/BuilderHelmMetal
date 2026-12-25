@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a new minor version can change the API.
 
+## 0.1.1
+
+- Fixes a crash when an app built with Xcode 26 opens a model. The app contained the kernel sources, but the package looked for them in the wrong folder.
+- Missing kernel sources now give an error instead of ending the process.
+
 ## 0.1.0
 
 The first release.
