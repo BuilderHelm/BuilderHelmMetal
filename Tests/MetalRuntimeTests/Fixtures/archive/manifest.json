@@ -1,0 +1,56 @@
+{
+ "format": "builderhelm-tensor-archive",
+ "version": 1,
+ "metadata": {
+  "name": "fixture"
+ },
+ "data": {
+  "file": "tensors.bin",
+  "byteCount": 16384,
+  "sha256": "4082984e7efe827698eaae05dc300c2912cdfcdfbcedbfcff77a7b6b292e7a68"
+ },
+ "tensors": {
+  "float32": {
+   "type": "float32",
+   "shape": [
+    3
+   ],
+   "offset": 0,
+   "byteCount": 12
+  },
+  "float16": {
+   "type": "float16",
+   "shape": [
+    4
+   ],
+   "offset": 256,
+   "byteCount": 8
+  },
+  "int32": {
+   "type": "int32",
+   "shape": [
+    2
+   ],
+   "offset": 512,
+   "byteCount": 8
+  },
+  "int8": {
+   "type": "int8",
+   "shape": [
+    2,
+    3
+   ],
+   "offset": 768,
+   "byteCount": 6
+  },
+  "int4": {
+   "type": "int4",
+   "shape": [
+    2,
+    2
+   ],
+   "offset": 1024,
+   "byteCount": 2
+  }
+ }
+}
