@@ -10,6 +10,7 @@ package final class KernelLibrary: @unchecked Sendable {
     private struct Key: Hashable {
         let file: String
         let function: String
+        let options: [Bool]
     }
 
     private let device: any MTLDevice
@@ -22,19 +23,30 @@ package final class KernelLibrary: @unchecked Sendable {
     }
 
     /// The pipeline for `function` in `Kernels/<file>.metal`.
-    package func pipeline(file: String, function: String) throws -> any MTLComputePipelineState {
+    ///
+    /// - Parameter options: Values for the kernel's function constants 0, 1, 2…, which switch parts
+    ///   of it on or off when it is compiled.
+    package func pipeline(
+        file: String, function: String, options: [Bool] = []
+    ) throws -> any MTLComputePipelineState {
         lock.lock()
         defer { lock.unlock() }
-        let key = Key(file: file, function: function)
+        let key = Key(file: file, function: function, options: options)
         if let pipeline = pipelines[key] { return pipeline }
 
         let library = try library(file: file)
-        guard let kernel = library.makeFunction(name: function) else {
+        guard library.functionNames.contains(function) else {
             throw MetalRuntimeError.missingKernel(file: file, function: function)
         }
-        kernel.label = function
+        let constants = MTLFunctionConstantValues()
+        for (index, option) in options.enumerated() {
+            withUnsafeBytes(of: option) { constants.setConstantValue($0.baseAddress!, type: .bool, index: index) }
+        }
+        let descriptor = MTLComputePipelineDescriptor()
+        descriptor.label = function
         do {
-            let pipeline = try device.makeComputePipelineState(function: kernel)
+            descriptor.computeFunction = try library.makeFunction(name: function, constantValues: constants)
+            let pipeline = try device.makeComputePipelineState(descriptor: descriptor, options: [], reflection: nil)
             pipelines[key] = pipeline
             return pipeline
         } catch {

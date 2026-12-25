@@ -18,3 +18,24 @@ package final class MetalContext: @unchecked Sendable {
         kernels = KernelLibrary(device: device)
     }
 }
+
+/// Wakes an idle GPU, which takes milliseconds, while the CPU prepares the real work.
+package struct GPUWaker: Sendable {
+    private let pipeline: any MTLComputePipelineState
+    private let scratch: Tensor
+
+    package init(context: MetalContext) throws {
+        // A memory copy or fill doesn't do, because it runs on another part of the GPU.
+        pipeline = try context.kernels.pipeline(file: "Wake", function: "wake")
+        scratch = try context.makeTensor(shape: [16_384], elementType: .int32)
+    }
+
+    /// Starts a trivial task and returns without waiting for it.
+    package func wake(_ context: MetalContext) throws {
+        try context.submit("wake") {
+            $0.dispatch(
+                pipeline, tensors: [scratch], parameters: UInt32(0),
+                threads: MTLSize(width: scratch.elementCount, height: 1, depth: 1))
+        }
+    }
+}
