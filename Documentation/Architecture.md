@@ -8,9 +8,9 @@ The diagram shows the planned design. Edit it by opening [architecture.excalidra
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `MetalRuntime` | GPU device, memory, weight files, kernels, command recording and timing. Shared by every engine and unaware of any model. | Started |
-| `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | Availability check only |
-| `bhmetal` | Command-line tool for transcription and benchmarks. | `info`, `inspect` and `benchmark multiply` |
+| `MetalRuntime` | GPU device, memory, weight files, kernels, command recording and timing, and operations such as attention and convolution. Shared by every engine and unaware of any model. | Working |
+| `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | The Cohere engine transcribes clips of up to 35 seconds. No public API yet |
+| `bhmetal` | Command-line tool for transcription and benchmarks. | `transcribe`, `evaluate`, `inspect`, `info` and `benchmark multiply` |
 | `Tools/` | Python scripts that convert models and create reference outputs. Never shipped. | Done for both models |
 
 `MetalRuntime` isn't public. Its declarations use Swift's `package` access level, so it can change without breaking apps.
@@ -28,6 +28,12 @@ An app that supports macOS 15 can depend on the package and check `MetalSupport.
 ### Matrix products use Metal Performance Primitives
 
 `matmul2d` runs on the GPU's neural accelerators on chips that have them. It accepts float16, int8 and int4 weights directly, so quantized weights don't need unpacking first. Integer products accumulate in float32 because they can overflow float16 before scaling.
+
+### The Cohere engine follows the official model step by step
+
+`CohereEncoder` turns audio features into one vector per 80 ms, and `CohereDecoder` writes the transcript one token at a time. Activations are float16. Sums, normalization, softmax and biases use float32 inside the kernels, because the model's activations span a wide range.
+
+Each encoder stage can run on its own, so `ReferenceTests` compares every layer with the values Cohere's official implementation computes.
 
 ### Weight layout
 
