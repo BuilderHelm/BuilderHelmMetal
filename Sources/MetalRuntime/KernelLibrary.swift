@@ -56,7 +56,7 @@ package final class KernelLibrary: @unchecked Sendable {
 
     private func library(file: String) throws -> any MTLLibrary {
         if let library = libraries[file] { return library }
-        guard let url = Bundle.module.url(forResource: file, withExtension: "metal", subdirectory: "Kernels"),
+        guard let url = KernelSources.url(file: file),
               let source = try? String(contentsOf: url, encoding: .utf8)
         else { throw MetalRuntimeError.missingKernelSource(file) }
         guard #available(macOS 26, *) else { throw MetalRuntimeError.requiresMacOS26 }
