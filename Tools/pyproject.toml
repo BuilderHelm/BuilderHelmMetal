@@ -13,6 +13,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest"]
+validation = ["jiwer", "pyarrow", "whisper-normalizer"]
 
 [tool.uv]
 package = false
