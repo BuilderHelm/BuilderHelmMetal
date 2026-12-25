@@ -131,44 +131,68 @@ struct OperationTests {
         #expect(output.values() == [Float16(-10), 12, 0.5, 1])
     }
 
-    @Test("two-dimensional convolutions treat the outside as zero", arguments: [(5, 7), (6, 8), (1, 1)])
-    mutating func convolutions2D(height: Int, width: Int) throws {
-        let channels = 4, outputShape = [(height + 1) / 2, (width + 1) / 2, channels]
-        let single = values([height, width]), many = values([height, width, channels])
-        let kernel = values([3, 3, channels]).map(Float.init), bias: [Float] = [0.1, -0.2, 0.3, 0]
-        let first = try context.makeTensor(shape: outputShape, elementType: .float16)
-        let second = try context.makeTensor(shape: outputShape, elementType: .float16)
-        let convolution = try Convolution(context: context)
-        let (kernelTensor, biasTensor) = (try floats([3, 3, channels], kernel), try floats([channels], bias))
-        try context.run("convolution") {
-            try convolution.recordSingleChannel(
-                in: $0, input: tensor([height, width], single), kernel: kernelTensor, bias: biasTensor, output: first)
-            try convolution.recordDepthwise2D(
-                in: $0, input: tensor([height, width, channels], many), kernel: kernelTensor, bias: biasTensor,
-                output: second)
-        }
-        func expected(_ input: (Int, Int, Int) -> Double) -> [Double] {
-            (0..<outputShape.reduce(1, *)).map { index in
-                let channel = index % channels, column = index / channels % outputShape[1]
-                let row = index / channels / outputShape[1]
-                var sum = Double(bias[channel])
-                for y in 0..<3 {
-                    for x in 0..<3 {
-                        let (r, c) = (row * 2 + y - 1, column * 2 + x - 1)
-                        guard (0..<height).contains(r), (0..<width).contains(c) else { continue }
-                        sum += input(r, c, channel) * Double(kernel[(y * 3 + x) * channels + channel])
-                    }
+    /// A 3 × 3 convolution with stride 2, where `input` gives the value at a row, column and channel.
+    private func convolved(
+        height: Int, width: Int, kernel: [Float], bias: [Float], input: (Int, Int, Int) -> Double
+    ) -> [Double] {
+        let channels = bias.count, outputWidth = (width + 1) / 2
+        return (0..<(height + 1) / 2 * outputWidth * channels).map { index in
+            let channel = index % channels, column = index / channels % outputWidth
+            let row = index / channels / outputWidth
+            var sum = Double(bias[channel])
+            for y in 0..<3 {
+                for x in 0..<3 {
+                    let (r, c) = (row * 2 + y - 1, column * 2 + x - 1)
+                    guard (0..<height).contains(r), (0..<width).contains(c) else { continue }
+                    sum += input(r, c, channel) * Double(kernel[(y * 3 + x) * channels + channel])
                 }
-                return sum
             }
+            return sum
         }
-        expectClose(first, expected { row, column, _ in Double(single[row * width + column]) }.map(silu))
-        expectClose(second, expected { Double(many[($0 * width + $1) * channels + $2]) })
+    }
+
+    @Test("depthwise convolution treats the outside as zero", arguments: [(5, 7), (6, 8), (1, 1)])
+    mutating func convolutionDepthwise2D(height: Int, width: Int) throws {
+        let channels = 4, input = values([height, width, channels])
+        let kernel = values([3, 3, channels]).map(Float.init), bias: [Float] = [0.1, -0.2, 0.3, 0]
+        let output = try context.makeTensor(
+            shape: [(height + 1) / 2, (width + 1) / 2, channels], elementType: .float16)
+        try context.run("convolution") {
+            try Convolution(context: context).recordDepthwise2D(
+                in: $0, input: tensor([height, width, channels], input), kernel: floats([3, 3, channels], kernel),
+                bias: floats([channels], bias), output: output)
+        }
+        expectClose(output, convolved(height: height, width: width, kernel: kernel, bias: bias) {
+            Double(input[($0 * width + $1) * channels + $2])
+        })
+    }
+
+    /// Sizes around the 8 × 8 output positions and 16 channels that one threadgroup handles.
+    @Test("input convolutions match two separate ones", arguments: [(1, 1), (5, 7), (31, 32), (33, 35), (70, 128)])
+    mutating func inputConvolutions(height: Int, width: Int) throws {
+        let channels = 20, input = values([height, width])
+        let kernels = [values([3, 3, channels]).map(Float.init), values([3, 3, channels]).map(Float.init)]
+        let biases = [values([channels]).map(Float.init), values([channels]).map(Float.init)]
+        let output = try context.makeTensor(
+            shape: [(height + 3) / 4, (width + 3) / 4, channels], elementType: .float16)
+        try context.run("convolution") {
+            try Convolution(context: context).recordInput(
+                in: $0, input: tensor([height, width], input), firstKernel: floats([3, 3, channels], kernels[0]),
+                firstBias: floats([channels], biases[0]), kernel: floats([3, 3, channels], kernels[1]),
+                bias: floats([channels], biases[1]), output: output)
+        }
+        let first = convolved(height: height, width: width, kernel: kernels[0], bias: biases[0]) { row, column, _ in
+            Double(input[row * width + column])
+        }.map(silu)
+        let (middleHeight, middleWidth) = ((height + 1) / 2, (width + 1) / 2)
+        expectClose(output, convolved(
+            height: middleHeight, width: middleWidth, kernel: kernels[1], bias: biases[1]
+        ) { first[($0 * middleWidth + $1) * channels + $2] })
     }
 
     @Test("one-dimensional convolution is centered", arguments: [2, 20])
     mutating func convolution1D(frames: Int) throws {
-        let (channels, size) = (6, 9)
+        let (channels, size) = (8, 9)
         let input = values([frames, channels]), kernel = values([size, channels]).map(Float.init)
         let bias = (0..<channels).map { Float($0) / 4 }
         let output = try context.makeTensor(shape: [frames, channels], elementType: .float16)
@@ -197,7 +221,7 @@ struct OperationTests {
         let transposed = try context.makeTensor(shape: [heads, width, rows], elementType: .float16)
         let attention = try AttentionOperations(context: context)
         let rotation = try context.makeRotation(positions: 10, headWidth: width, theta: 10_000)
-        let norm = AttentionOperations.Norm(weight: try floats([width], weight), epsilon: 1e-6)
+        let norm = RootMeanSquareNorm(weight: try floats([width], weight), epsilon: 1e-6)
         try context.run("split") {
             try attention.recordSplit(
                 in: $0, input: source, columnOffset: offset, norm: norm, rotation: rotation, firstPosition: position,
@@ -242,25 +266,32 @@ struct OperationTests {
         expectClose(output, (0..<140).map { $0 < 70 ? ($0 == 33 ? 1 : 0) : 1 / 70 }, tolerance: 1e-4)
     }
 
-    @Test("cached attention shares key heads and hides later keys", arguments: [nil, 38])
-    mutating func cachedAttention(causalFrom: Int?) throws {
+    @Test("cached attention shares key heads and hides later keys", arguments: [nil, 38], [true, false])
+    mutating func cachedAttention(causalFrom: Int?, normalizes: Bool) throws {
         let (rows, heads, keyHeads, width, count) = (3, 4, 2, 64, 41)
         let queries = values([rows, heads, width]), keys = values([count, keyHeads, width])
-        let stored = values([count, keyHeads, width])
+        let stored = values([count, keyHeads, width]), weight = values([width]).map(Float.init)
+        let norm = normalizes ? RootMeanSquareNorm(weight: try floats([width], weight), epsilon: 0.5) : nil
         let output = try context.makeTensor(shape: [rows, heads * width], elementType: .float16)
         try context.run("attention") {
             try AttentionOperations(context: context).recordCachedAttention(
-                in: $0, queries: tensor([rows, heads, width], queries), keys: tensor([count, keyHeads, width], keys),
+                in: $0, queries: tensor([rows, heads, width], queries), queryNorm: norm,
+                keys: tensor([count, keyHeads, width], keys),
                 values: tensor([count, keyHeads, width], stored), causalFrom: causalFrom, output: output)
         }
         var expected: [Double] = []
         for row in 0..<rows {
             for head in 0..<heads {
                 let visible = causalFrom.map { min(count, $0 + row + 1) } ?? count
+                var query = (0..<width).map { Double(queries[(row * heads + head) * width + $0]) }
+                if normalizes {
+                    let factor = 1 / (query.reduce(0) { $0 + $1 * $1 } / Double(width) + 0.5).squareRoot()
+                    query = zip(query, weight).map { $0 * Double($1) * factor }
+                }
                 func start(_ key: Int) -> Int { (key * keyHeads + head * keyHeads / heads) * width }
                 let shares = (0..<visible).map { key in
                     exp((0..<width).reduce(0.0) {
-                        $0 + Double(queries[(row * heads + head) * width + $1]) * Double(keys[start(key) + $1])
+                        $0 + query[$1] * Double(keys[start(key) + $1])
                     } / Double(width).squareRoot())
                 }
                 let sum = shares.reduce(0, +)
@@ -270,6 +301,67 @@ struct OperationTests {
             }
         }
         expectClose(output, expected)
+    }
+
+    @Test("softmax in cached attention survives large scores in any order", arguments: [true, false])
+    func cachedAttentionWithLargeScores(ascending: Bool) throws {
+        // The scores are 0, 1000, 2000… times a factor, so only the largest key counts.
+        let (count, width) = (100, 32)
+        let order = ascending ? Array(0..<count) : (0..<count).reversed()
+        let keys = order.flatMap { [Float16](repeating: Float16($0) * 4, count: width) }
+        let stored = (0..<count).flatMap { [Float16](repeating: Float16($0), count: width) }
+        let output = try context.makeTensor(shape: [1, width], elementType: .float16)
+        try context.run("attention") {
+            try AttentionOperations(context: context).recordCachedAttention(
+                in: $0, queries: tensor([1, 1, width], [Float16](repeating: 40, count: width)),
+                keys: tensor([count, 1, width], keys), values: tensor([count, 1, width], stored), output: output)
+        }
+        expectClose(output, [Double](repeating: ascending ? 99 : 0, count: width))
+    }
+
+    @Test("self-attention for one token matches the separate steps", arguments: [0, 1, 40])
+    mutating func selfAttention(position: Int) throws {
+        let (heads, keyHeads, width) = (4, 2, 64)
+        let stored = [position + 1, keyHeads, width], epsilon: Float = 1e-6
+        let projected = try tensor([1, (heads + keyHeads * 2) * width], values([1, (heads + keyHeads * 2) * width]))
+        let queryNorm = RootMeanSquareNorm(
+            weight: try floats([width], values([width]).map(Float.init)), epsilon: epsilon)
+        let keyNorm = RootMeanSquareNorm(
+            weight: try floats([width], values([width]).map(Float.init)), epsilon: epsilon)
+        let rotation = try context.makeRotation(positions: 64, headWidth: width, theta: 10_000)
+        let earlierKeys = values(stored), earlierValues = values(stored)
+        let attention = try AttentionOperations(context: context)
+
+        let keys = [try tensor(stored, earlierKeys), try tensor(stored, earlierKeys)]
+        let storedValues = [try tensor(stored, earlierValues), try tensor(stored, earlierValues)]
+        let outputs = try (0..<2).map { _ in
+            try context.makeTensor(shape: [1, heads * width], elementType: .float16)
+        }
+        let queries = try context.makeTensor(shape: [1, heads, width], elementType: .float16)
+        try context.run("attention") {
+            try attention.recordSelfAttention(
+                in: $0, projected: projected, queryNorm: queryNorm, keyNorm: keyNorm, rotation: rotation,
+                keys: keys[0], values: storedValues[0], output: outputs[0])
+
+            let added = [1, keyHeads, width], offset = position * keyHeads * width
+            try attention.recordSplit(
+                in: $0, input: projected, norm: queryNorm, rotation: rotation, firstPosition: position,
+                layout: .rowsHeadsElements, output: queries)
+            try attention.recordSplit(
+                in: $0, input: projected, columnOffset: heads * width, norm: keyNorm, rotation: rotation,
+                firstPosition: position, layout: .rowsHeadsElements, output: keys[1].view(added, offset: offset))
+            try attention.recordSplit(
+                in: $0, input: projected, columnOffset: (heads + keyHeads) * width, layout: .rowsHeadsElements,
+                output: storedValues[1].view(added, offset: offset))
+            try attention.recordCachedAttention(
+                in: $0, queries: queries, keys: keys[1], values: storedValues[1], causalFrom: position,
+                output: outputs[1])
+        }
+        func doubles(_ tensor: Tensor) -> [Double] { (tensor.values() as [Float16]).map(Double.init) }
+        expectClose(outputs[0], doubles(outputs[1]))
+        // The new key and value must be stored for the next token, and the others left alone.
+        expectClose(keys[0], doubles(keys[1]))
+        #expect(storedValues[0].values() == (storedValues[1].values() as [Float16]))
     }
 
     @Test("views stay inside their tensor")

@@ -36,7 +36,11 @@ final class CohereEncoder {
     /// Encodes one clip. `features` holds one row of mel bins per 10 ms.
     func record(in recorder: CommandRecorder, features: Tensor) throws -> Tensor {
         let frames = try recordSubsampling(in: recorder, features: features)
-        for index in layers.indices { try recordLayer(index, in: recorder, frames: frames) }
+        for index in layers.indices {
+            // The GPU runs the first layer while the CPU records the others.
+            if index == 1 { try recorder.startEarly() }
+            try recordLayer(index, in: recorder, frames: frames)
+        }
         return try recordOutput(in: recorder, frames: frames)
     }
 
@@ -48,28 +52,35 @@ final class CohereEncoder {
             throw MetalRuntimeError.invalidShape("features \(features.shape)")
         }
         let channels = architecture.subsamplingChannels
-        var height = (features.shape[0] + 1) / 2, width = (features.shape[1] + 1) / 2
-        var current = try workspace.convolutionA.view([height, width, channels])
-        try operations.convolution.recordSingleChannel(
-            in: recorder, input: features, kernel: subsampling.inputKernel, bias: subsampling.inputBias,
-            output: current)
+        var height = (features.shape[0] + 3) / 4, width = (features.shape[1] + 3) / 4
+        var filtered = try workspace.filtered.view([height, width, channels])
+        try operations.convolution.recordInput(
+            in: recorder, input: features, firstKernel: subsampling.inputKernel, firstBias: subsampling.inputBias,
+            kernel: subsampling.stages[0].kernel, bias: subsampling.stages[0].bias, output: filtered)
+        var mixed = try recordPointwise(subsampling.stages[0], in: recorder, input: filtered)
 
-        for stage in subsampling.stages {
-            (height, width) = ((height + 1) / 2, (width + 1) / 2)
-            let filtered = try workspace.convolutionB.view([height, width, channels])
-            try operations.convolution.recordDepthwise2D(
-                in: recorder, input: current, kernel: stage.kernel, bias: stage.bias, output: filtered)
-            // The first convolution's output is no longer needed, so its memory is reused.
-            let mixed = try workspace.convolutionA.view([height * width, channels])
-            try operations.record(
-                stage.pointwise, in: recorder, input: try filtered.view([height * width, channels]), output: mixed)
-            try operations.layers.recordSiLU(in: recorder, values: mixed)
-            current = try mixed.view([height, width, channels])
-        }
+        (height, width) = ((height + 1) / 2, (width + 1) / 2)
+        filtered = try workspace.filtered.view([height, width, channels])
+        try operations.convolution.recordDepthwise2D(
+            in: recorder, input: mixed, kernel: subsampling.stages[1].kernel, bias: subsampling.stages[1].bias,
+            output: filtered)
+        mixed = try recordPointwise(subsampling.stages[1], in: recorder, input: filtered)
         try operations.record(
-            subsampling.projection, in: recorder, input: try current.view([height, width * channels]),
+            subsampling.projection, in: recorder, input: try mixed.view([height, width * channels]),
             output: try state(frames: height))
         return height
+    }
+
+    /// Mixes the channels at every position and applies SiLU.
+    private func recordPointwise(
+        _ stage: Subsampling.Stage, in recorder: CommandRecorder, input: Tensor
+    ) throws -> Tensor {
+        let channels = input.shape[2], positions = input.shape[0] * input.shape[1]
+        let mixed = try workspace.mixed.view([positions, channels])
+        try operations.record(
+            stage.pointwise, in: recorder, input: try input.view([positions, channels]), output: mixed)
+        try operations.layers.recordSiLU(in: recorder, values: mixed)
+        return try mixed.view(input.shape)
     }
 
     /// The activations that flow through the layers: frames × width.
@@ -122,16 +133,18 @@ final class CohereEncoder {
         let queries = try workspace.queries.view([heads, frames, headWidth])
         let keys = try workspace.keys.view([heads, frames, headWidth])
         let values = try workspace.values.view([heads, headWidth, frames])
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, norm: .init(weight: module.queryNorm, epsilon: architecture.normEpsilon),
-            rotation: rotation, layout: .headsRowsElements, output: queries)
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, columnOffset: projectionWidth,
-            norm: .init(weight: module.keyNorm, epsilon: architecture.normEpsilon),
-            rotation: rotation, layout: .headsRowsElements, output: keys)
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, columnOffset: projectionWidth * 2, layout: .headsElementsRows,
-            output: values)
+        try recorder.concurrently {
+            try operations.attention.recordSplit(
+                in: recorder, input: projected, norm: .init(weight: module.queryNorm, epsilon: architecture.normEpsilon),
+                rotation: rotation, layout: .headsRowsElements, output: queries)
+            try operations.attention.recordSplit(
+                in: recorder, input: projected, columnOffset: projectionWidth,
+                norm: .init(weight: module.keyNorm, epsilon: architecture.normEpsilon),
+                rotation: rotation, layout: .headsRowsElements, output: keys)
+            try operations.attention.recordSplit(
+                in: recorder, input: projected, columnOffset: projectionWidth * 2, layout: .headsElementsRows,
+                output: values)
+        }
 
         let scores = try workspace.scores.view([heads, frames, frames])
         let shares = try workspace.shares.view([heads, frames, frames])
@@ -251,7 +264,7 @@ extension CohereEncoder {
 
     /// Memory for intermediate results, sized for the longest clip and reused by every layer.
     private struct Workspace {
-        let convolutionA, convolutionB: Tensor
+        let filtered, mixed: Tensor
         let state, normalized, expanded, gated: Tensor
         let queries, keys, values, scores, shares: Tensor
 
@@ -261,10 +274,9 @@ extension CohereEncoder {
             }
             let encoder = architecture.encoder
             let frames = CohereEncoder.frames(forFeatureFrames: CohereEncoder.maximumFeatureFrames)
-            let firstStage = (CohereEncoder.maximumFeatureFrames + 1) / 2 * ((architecture.melBins + 1) / 2)
-                * architecture.subsamplingChannels
-            convolutionA = try allocate(firstStage)
-            convolutionB = try allocate(firstStage / 2)
+            let positions = (CohereEncoder.maximumFeatureFrames + 3) / 4 * ((architecture.melBins + 3) / 4)
+            filtered = try allocate(positions * architecture.subsamplingChannels)
+            mixed = try allocate(positions * architecture.subsamplingChannels)
             let attentionWidth = encoder.heads * encoder.headWidth
             state = try allocate(frames * encoder.width)
             normalized = try allocate(frames * encoder.width)
