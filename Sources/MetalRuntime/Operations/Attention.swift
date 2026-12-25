@@ -147,7 +147,7 @@ package struct AttentionOperations: Sendable {
                 heads: UInt32(heads), keyValueHeads: UInt32(keys.shape[1]), headWidth: UInt32(width),
                 keyCount: UInt32(keys.shape[0]), isCausal: causalFrom == nil ? 0 : 1,
                 firstPosition: UInt32(causalFrom ?? 0)),
-            threadgroupMemory: Self.maximumKeys * MemoryLayout<Float>.stride,
+            threadgroupMemory: [Self.maximumKeys * MemoryLayout<Float>.stride],
             threadgroups: MTLSize(width: heads, height: rows, depth: 1),
             threadsPerThreadgroup: MTLSize(width: simdgroupLanes, height: 1, depth: 1))
     }
