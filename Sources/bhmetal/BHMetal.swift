@@ -13,6 +13,8 @@ struct BHMetal {
                                 Transcribe 16 kHz mono files of up to 35 seconds
           evaluate <folder> <manifest.jsonl> <output.jsonl>
                                 Transcribe every clip of a manifest, for scoring
+          benchmark model <folder> <audio file>
+                                Time each stage and kernel on one clip
           benchmark multiply    Time the matrix multiplication kernels
           help                  Show this message
 
@@ -35,6 +37,8 @@ struct BHMetal {
             case let arguments where arguments.count == 2 && arguments[0] == "inspect":
                 try ArchiveInspection.run(folder: URL(filePath: arguments[1]))
             case ["benchmark", "multiply"]: try MultiplyBenchmark.run()
+            case let arguments where arguments.count == 4 && arguments.starts(with: ["benchmark", "model"]):
+                try ModelBenchmark.run(modelFolder: URL(filePath: arguments[2]), audio: URL(filePath: arguments[3]))
             case ["help"], ["--help"], ["-h"]: print(usage)
             default:
                 FileHandle.standardError.write(Data((usage + "\n").utf8))
