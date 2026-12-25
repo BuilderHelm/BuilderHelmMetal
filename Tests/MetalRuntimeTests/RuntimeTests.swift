@@ -20,7 +20,7 @@ struct RuntimeTests {
         let identifiers = try await withThrowingTaskGroup(of: ObjectIdentifier.self) { group in
             for _ in 0..<16 {
                 group.addTask {
-                    ObjectIdentifier(try kernels.pipeline(file: "MatrixMultiply", function: "matrixMultiplyInt8"))
+                    ObjectIdentifier(try kernels.pipeline(file: "MatrixMultiply", function: "matrixMultiplyInt8x64"))
                 }
             }
             return try await group.reduce(into: Set()) { $0.insert($1) }
@@ -31,9 +31,11 @@ struct RuntimeTests {
     @Test("sizes each element type")
     func tensorSizes() throws {
         let context = try #require(sharedContext)
-        let expected: [ElementType: Int] = [.float32: 96, .float16: 48, .int32: 96, .int8: 24, .int4: 12]
+        let expected: [ElementType: Int] = [
+            .float32: 128, .float16: 64, .int32: 128, .int8: 32, .int4: 16, .int2: 8,
+        ]
         for type in ElementType.allCases {
-            #expect(try context.makeTensor(shape: [4, 6], elementType: type).byteCount == expected[type])
+            #expect(try context.makeTensor(shape: [4, 8], elementType: type).byteCount == expected[type])
         }
     }
 
@@ -43,10 +45,11 @@ struct RuntimeTests {
         #expect(throws: MetalRuntimeError.self) { try context.makeTensor(shape: shape, elementType: .float16) }
     }
 
-    @Test("rejects odd int4 rows and views outside their buffer")
+    @Test("rejects rows of partial bytes and views outside their buffer")
     func invalidViews() throws {
         let context = try #require(sharedContext)
         #expect(throws: MetalRuntimeError.self) { try context.makeTensor(shape: [2, 3], elementType: .int4) }
+        #expect(throws: MetalRuntimeError.self) { try context.makeTensor(shape: [2, 6], elementType: .int2) }
 
         let buffer = try context.makeTensor(shape: [16], elementType: .int8).buffer
         #expect(throws: Never.self) { try Tensor(buffer: buffer, byteOffset: 8, shape: [4], elementType: .float16) }

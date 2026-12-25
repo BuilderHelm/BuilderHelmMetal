@@ -19,7 +19,7 @@ struct TensorArchiveTests {
         try archive.verifyChecksum()
 
         #expect(archive.metadata.name == "fixture")
-        #expect(archive.tensors.count == 5)
+        #expect(archive.tensors.count == 6)
         #expect(try archive.tensor("float32").values() == [Float(0.5), -1.25, 3])
         #expect(try archive.tensor("float16").values() == [Float16(1), -2, 0.5, 65504])
         #expect(try archive.tensor("int32").values() == [Int32(13764), -1])
@@ -28,6 +28,8 @@ struct TensorArchiveTests {
         #expect(int8.values() == [Int8(-127), 0, 127, 1, 2, 3])
         // [[-8, 7], [1, -1]] with the first value of each pair in the low four bits.
         #expect(try archive.tensor("int4").values() == [UInt8(0x78), 0xF1])
+        // [-3, -1, 1, 3] as the codes 0 to 3, the first one in the lowest bits.
+        #expect(try archive.tensor("int2").values() == [UInt8(0b11_10_01_00)])
         #expect(throws: MetalRuntimeError.missingTensor("other")) { try archive.tensor("other") }
     }
 
@@ -36,15 +38,15 @@ struct TensorArchiveTests {
     func multipliesMappedWeights() throws {
         let context = try #require(sharedContext)
         let folder = try #require(Bundle.module.url(forResource: "Fixtures/archive", withExtension: nil))
-        let weights = try TensorArchive<Metadata>(folder: folder, device: context.device).tensor("int4")
-        let input = try context.makeTensor(shape: [1, 2], elementType: .float16, values: [Float16(2), 3])
+        let weights = try TensorArchive<Metadata>(folder: folder, device: context.device).tensor("int8")
+        let input = try context.makeTensor(shape: [1, 3], elementType: .float16, values: [Float16(2), 3, 4])
         let scales = try context.makeTensor(shape: [2], elementType: .float32, values: [Float(0.5), 4])
         let output = try context.makeTensor(shape: [1, 2], elementType: .float16)
-        let multiply = try MatrixMultiply(context: context, weightType: .int4)
+        let multiply = try MatrixMultiply(context: context, weightType: .int8)
         try context.run("multiply") {
             try multiply.record(in: $0, input: input, weights: weights, scales: scales, output: output)
         }
-        #expect(output.values() == [Float16(2.5), -4])
+        #expect(output.values() == [Float16(127), 80])
     }
 
     @Test("notices damaged data")

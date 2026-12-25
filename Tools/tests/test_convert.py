@@ -25,7 +25,7 @@ def network() -> CohereAsrV2ForConditionalGeneration:
         decoder_config={
             "model_type": "cohere_asr_v2_decoder", "vocab_size": 100, "hidden_size": 64,
             "num_hidden_layers": LAYERS, "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 16,
-            "intermediate_size": 112, "encoder_hidden_size": 48,
+            "intermediate_size": 96, "encoder_hidden_size": 48,
         },
         alignment_head_config={
             "model_type": "cohere_asr_v2_alignment_head", "word_timestamp_layer": 0, "word_boundary_layer": 1,
@@ -70,7 +70,7 @@ def outputs(network) -> torch.Tensor:
             decoder_input_ids=torch.tensor([[5, 17, 60, 99]])).logits
 
 
-@pytest.mark.parametrize("precision, tolerance", [("float16", 1e-2), ("int8", 1e-1), ("int8-int4", 5e-1)])
+@pytest.mark.parametrize("precision, tolerance", [("float16", 1e-2), ("int8", 1e-1), ("int8-int4", 2e-1)])
 def test_converted_weights_give_the_original_output(network, checkpoint, tmp_path, precision, tolerance):
     expected = outputs(network)
     copy = CohereAsrV2ForConditionalGeneration(network.config).eval()
@@ -88,18 +88,38 @@ def test_stops_at_tensors_it_does_not_know(checkpoint, tmp_path):
         convert(tmp_path / "model.safetensors", tmp_path / "archive", "float16")
 
 
-@pytest.mark.parametrize("element_type, limit", [("int8", 127), ("int4", 7)])
+@pytest.mark.parametrize("element_type, limit", [("int8", 127), ("int4", 8)])
 def test_quantize_keeps_every_row_close(element_type, limit):
     torch.manual_seed(3)
     matrix = torch.randn(32, 256) * torch.logspace(-3, 1, 32)[:, None]
     values, scale = quantize(matrix, element_type)
     assert values.abs().max() <= limit
-    plain_scale = matrix.abs().amax(1) / limit
+    scale = scale.reshape(32, -1).repeat_interleave(256 // scale.reshape(32, -1).shape[1], dim=1)
+    plain_scale = matrix.abs().amax(1) / {"int8": 127, "int4": 7}[element_type]
     plain = (matrix / plain_scale[:, None]).round() * plain_scale[:, None]
-    error = (values * scale[:, None] - matrix).norm(dim=1)
+    error = (values * scale - matrix).norm(dim=1)
     assert (error <= (plain - matrix).norm(dim=1) * 1.0001).all()
 
 
-def test_quantize_handles_a_row_of_zeros():
-    values, scale = quantize(torch.zeros(1, 4), "int4")
-    assert values.count_nonzero() == 0 and scale.isfinite().all()
+def test_int4_uses_the_extra_step_on_either_side():
+    # One value is as large as the others together, so its sign decides which way the range points.
+    for largest in (-8.0, 8.0):
+        group = torch.tensor([[largest] + [1.0, -2.0, 3.0, -4.0] * 7 + [0.0, 5.0, -6.0]])
+        values, scale = quantize(group, "int4")
+        assert torch.equal(values * scale, group) and values.min() == -8
+
+
+def test_int2_is_close_to_the_best_four_levels():
+    # Four levels can represent normally distributed values with a relative error of 0.345 at best.
+    torch.manual_seed(4)
+    matrix = torch.randn(8, 4096) * torch.logspace(-3, 1, 8)[:, None]
+    values, scale = quantize(matrix, "int2")
+    assert set(values.unique().tolist()) == {-3, -1, 1, 3}
+    error = (values * scale[:, None] - matrix).norm(dim=1) / matrix.norm(dim=1)
+    assert (error < 0.37).all()
+
+
+@pytest.mark.parametrize("element_type", ["int8", "int4", "int2"])
+def test_quantize_handles_a_row_of_zeros(element_type):
+    values, scale = quantize(torch.zeros(1, 32), element_type)
+    assert (values * scale).abs().max() < 1e-6 and scale.isfinite().all()

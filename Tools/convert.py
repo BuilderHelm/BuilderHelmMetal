@@ -39,13 +39,61 @@ UNUSED = [
 ]
 
 
+# int4 weights share a scale in groups of this size. One scale for a whole row is too coarse for them.
+INT4_GROUP = 32
+
+
 def quantize(matrix: torch.Tensor, element_type: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """Rounds each row to integers and returns them with one scale per row.
+    """Rounds a matrix to integers. Returns them with one scale per row, or per group for int4."""
+    if element_type == "int4":
+        values, scale = quantize_int4(matrix.reshape(-1, INT4_GROUP))
+        return values.view_as(matrix), scale.view(len(matrix), -1)
+    if element_type == "int2":
+        return quantize_int2(matrix)
+    return quantize_rows(matrix, 127)
+
+
+def quantize_int4(groups: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rounds each group to integers between -8 and 7 times the scale with the least squared error.
+
+    There is one more step below zero than above it. A negative scale turns that around, for groups
+    whose largest weight is positive.
+    """
+    largest = groups.gather(1, groups.abs().argmax(dim=1, keepdim=True))
+    best_error = torch.full_like(largest, torch.inf)
+    best_scale = best_values = None
+    for fraction in torch.linspace(1.15, 0.5, 66).tolist():
+        for sign in (-1, 1):
+            # The engine stores these scales as float16, so round with exactly those.
+            scale = (largest * fraction / 8 * sign).half().float()
+            scale = torch.where(scale.abs() < 2.0**-24, 2.0**-24, scale)
+            values = (groups / scale).round().clamp(-8, 7)
+            error = (values * scale - groups).square().sum(dim=1, keepdim=True)
+            if best_scale is None:
+                best_scale, best_values = scale, values
+            better = error < best_error
+            best_error = torch.where(better, error, best_error)
+            best_scale = torch.where(better, scale, best_scale)
+            best_values = torch.where(better, values, best_values)
+    return best_values.to(torch.int8), best_scale[:, 0]
+
+
+def quantize_int2(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rounds each row to -3, -1, 1 or 3 times one scale, starting from a guess and refining it."""
+    magnitude = matrix.abs()
+    scale = magnitude.mean(dim=1, keepdim=True).clamp_min(torch.finfo(torch.float32).tiny) / 2
+    for _ in range(20):
+        steps = torch.where(magnitude > 2 * scale, 3.0, 1.0)
+        scale = (steps * magnitude).sum(dim=1, keepdim=True) / steps.square().sum(dim=1, keepdim=True)
+    return torch.where(matrix < 0, -steps, steps).to(torch.int8), scale[:, 0]
+
+
+def quantize_rows(matrix: torch.Tensor, limit: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rounds each row to integers between -limit and limit and returns them with one scale per row.
 
     The largest value alone gives a poor scale when a row has outliers, so this tries smaller ones
     that clip them and keeps the scale with the least squared error.
     """
-    limit = {"int8": 127, "int4": 7}[element_type]
     largest = matrix.abs().amax(dim=1, keepdim=True).clamp_min(torch.finfo(torch.float32).tiny)
     best_error = torch.full_like(largest, torch.inf)
     best_scale = largest / limit
@@ -75,7 +123,11 @@ class Converter:
 
         decoder = "transf_decoder._decoder"
         self._matrix("decoder.encoderProjection", [f"{decoder}.encoder_bridge.weight"], self._embedding_type)
-        self._matrix("decoder.embedding", [f"{decoder}.embedding.token_embedding.weight"], self._embedding_type)
+        embedding = self._take(f"{decoder}.embedding.token_embedding.weight")
+        self._write_matrix("decoder.embedding", embedding, self._embedding_type)
+        if self._embedding_type == "int8":
+            # A small copy for finding likely tokens quickly. The other one decides between them.
+            self._write_matrix("decoder.embedding.shortlist", embedding, "int2")
         for index in range(decoder_layers):
             self._decoder_layer(f"decoder.layers.{index}", f"{decoder}.layers.{index}")
         self._vector("decoder.outputNorm", f"{decoder}.final_norm.weight")
@@ -153,7 +205,8 @@ class Converter:
             else:
                 # Keys and values come from the encoder and are computed once per clip.
                 self._matrix(f"{name}.{target}.query", [weights["q"]], self._decoder_type)
-                self._matrix(f"{name}.{target}.memory", [weights["k"], weights["v"]], self._decoder_type)
+                memory_type = "int8" if self._decoder_type == "int4" else self._decoder_type
+                self._matrix(f"{name}.{target}.memory", [weights["k"], weights["v"]], memory_type)
             self._vector(f"{name}.{target}.queryNorm", f"{source}.{attention}.q_norm.weight")
             self._vector(f"{name}.{target}.keyNorm", f"{source}.{attention}.k_norm.weight")
             self._matrix(f"{name}.{target}.output", [weights["o"]], self._decoder_type)
@@ -185,7 +238,7 @@ class Converter:
         else:
             values, scale = quantize(matrix.to(self._device), element_type)
         self._write(f"{target}.weight", values, element_type)
-        self._write(f"{target}.scale", scale, "float32")
+        self._write(f"{target}.scale", scale, "float16" if element_type == "int4" else "float32")
 
     def _write(self, name: str, values: torch.Tensor, element_type: str) -> None:
         array = values.cpu().numpy()

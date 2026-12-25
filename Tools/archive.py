@@ -19,15 +19,15 @@ DATA = "tensors.bin"
 ALIGNMENT = 256
 PAGE = 16384
 
-BITS = {"float32": 32, "float16": 16, "int32": 32, "int8": 8, "int4": 4}
-NUMPY_TYPES = {"float32": "<f4", "float16": "<f2", "int32": "<i4", "int8": "i1", "int4": "i1"}
+BITS = {"float32": 32, "float16": 16, "int32": 32, "int8": 8, "int4": 4, "int2": 2}
+NUMPY_TYPES = {"float32": "<f4", "float16": "<f2", "int32": "<i4", "int8": "i1", "int4": "i1", "int2": "i1"}
 
 
 def byte_count(shape: list[int], element_type: str) -> int:
     if not shape or any(dimension <= 0 for dimension in shape):
         raise ValueError(f"dimensions must be positive, got {shape}")
-    if element_type == "int4" and shape[-1] % 2:
-        raise ValueError(f"int4 rows must hold an even number of elements, got {shape}")
+    if shape[-1] * BITS[element_type] % 8:
+        raise ValueError(f"{element_type} rows must fill whole bytes, got {shape}")
     return math.prod(shape) * BITS[element_type] // 8
 
 
@@ -44,9 +44,25 @@ def unpack_int4(packed: np.ndarray) -> np.ndarray:
     return pairs.reshape(-1)
 
 
+def pack_int2(values: np.ndarray) -> np.ndarray:
+    """Packs four values per byte, the lowest-indexed one in the low two bits."""
+    if not np.isin(values, (-3, -1, 1, 3)).all():
+        raise ValueError("int2 values must be -3, -1, 1 or 3")
+    codes = ((values + 3) // 2).astype(np.uint8).reshape(-1, 4)
+    return codes[:, 0] | (codes[:, 1] << 2) | (codes[:, 2] << 4) | (codes[:, 3] << 6)
+
+
+def unpack_int2(packed: np.ndarray) -> np.ndarray:
+    codes = np.stack([packed >> shift & 3 for shift in (0, 2, 4, 6)], axis=1)
+    return codes.reshape(-1).astype(np.int8) * 2 - 3
+
+
 def file_sha256(path: Path) -> str:
     with open(path, "rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+PACKING = {"int4": (pack_int4, unpack_int4), "int2": (pack_int2, unpack_int2)}
 
 
 class ArchiveWriter:
@@ -68,8 +84,9 @@ class ArchiveWriter:
         if name in self._tensors:
             raise ValueError(f"{name} was added twice")
         size = byte_count(list(values.shape), element_type)
-        if element_type == "int4":
-            data = pack_int4(values).tobytes()
+        if element_type in PACKING:
+            pack, _ = PACKING[element_type]
+            data = pack(values).tobytes()
         else:
             converted = np.ascontiguousarray(values, dtype=NUMPY_TYPES[element_type])
             data = converted.tobytes()
@@ -124,13 +141,17 @@ class Archive:
             raise ValueError(f"{self.folder} is damaged: its checksum doesn't match")
 
     def __getitem__(self, name: str) -> np.ndarray:
-        """The stored values. int4 is returned unpacked, one value per int8."""
+        """The stored values. int4 and int2 are returned unpacked, one value per int8."""
         tensor = self.tensors[name]
         data = self._data[tensor["offset"] : tensor["offset"] + tensor["byteCount"]]
-        if tensor["type"] == "int4":
-            return unpack_int4(np.asarray(data)).reshape(tensor["shape"])
+        if tensor["type"] in PACKING:
+            _, unpack = PACKING[tensor["type"]]
+            return unpack(np.asarray(data)).reshape(tensor["shape"])
         return data.view(NUMPY_TYPES[tensor["type"]]).reshape(tensor["shape"])
 
     def matrix(self, name: str) -> np.ndarray:
-        """A weight matrix as the engine sees it: stored values times the scale of each row."""
-        return self[f"{name}.weight"].astype(np.float32) * self[f"{name}.scale"][:, None]
+        """A weight matrix as the engine sees it: stored values times their scales."""
+        weight, scale = self[f"{name}.weight"].astype(np.float32), self[f"{name}.scale"].astype(np.float32)
+        # One scale per row, or one for each group of consecutive weights in the row.
+        scale = scale.reshape(len(weight), -1)
+        return weight * np.repeat(scale, weight.shape[1] // scale.shape[1], axis=1)

@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 import Metal
 
@@ -6,6 +7,8 @@ package enum ElementType: String, CaseIterable, Decodable, Sendable {
     case float32, float16, int32, int8
     /// Signed, two elements per byte, with the lower-indexed element in the low four bits.
     case int4
+    /// Four elements per byte, lowest index first. The codes 0 to 3 stand for -3, -1, 1 and 3.
+    case int2
 
     package var bitWidth: Int {
         switch self {
@@ -13,6 +16,7 @@ package enum ElementType: String, CaseIterable, Decodable, Sendable {
         case .float16: 16
         case .int8: 8
         case .int4: 4
+        case .int2: 2
         }
     }
 }
@@ -49,8 +53,8 @@ package struct Tensor: @unchecked Sendable {
         guard let rowLength = shape.last, shape.allSatisfy({ $0 > 0 }) else {
             throw MetalRuntimeError.invalidShape("dimensions must be positive, got \(shape)")
         }
-        guard elementType != .int4 || rowLength.isMultiple(of: 2) else {
-            throw MetalRuntimeError.invalidShape("int4 rows must hold an even number of elements, got \(shape)")
+        guard (rowLength % 8 * elementType.bitWidth).isMultiple(of: 8) else {
+            throw MetalRuntimeError.invalidShape("\(elementType) rows must fill whole bytes, got \(shape)")
         }
         let bits = try shape.reduce(elementType.bitWidth) { bits, dimension in
             let (product, overflow) = bits.multipliedReportingOverflow(by: dimension)
@@ -113,6 +117,22 @@ extension Tensor {
     func require(_ elementType: ElementType, shape: [Int]) throws {
         try require(elementType)
         try require(shape: shape)
+    }
+
+    /// Fills a float16 tensor with `values`, rounded to the nearest float16.
+    package func store(_ values: [Float]) throws {
+        try require(.float16)
+        guard values.count == elementCount else {
+            throw MetalRuntimeError.invalidShape("\(shape) can't hold \(values.count) values")
+        }
+        values.withUnsafeBufferPointer { values in
+            var source = vImage_Buffer(
+                data: UnsafeMutablePointer(mutating: values.baseAddress!), height: 1,
+                width: vImagePixelCount(values.count), rowBytes: values.count * MemoryLayout<Float>.stride)
+            var target = vImage_Buffer(
+                data: buffer.contents() + byteOffset, height: 1, width: source.width, rowBytes: byteCount)
+            _ = vImageConvert_PlanarFtoPlanar16F(&source, &target, vImage_Flags(kvImageNoFlags))
+        }
     }
 
     /// Copies the contents out as `Value`, whose size must match the element type.

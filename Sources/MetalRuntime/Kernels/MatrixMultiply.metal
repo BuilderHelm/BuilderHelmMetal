@@ -9,13 +9,16 @@
 using namespace metal;
 using namespace mpp::tensor_ops;
 
-// Each threadgroup computes one tile of the output. Keep in step with MatrixMultiply.swift.
-constant int tileRows = 64;
+// Each threadgroup is two simdgroups that compute one tile of the output. Tiles exist in several
+// heights, so that the caller can pick one that fits the number of rows. Keep the width and the
+// heights in step with MatrixMultiply.swift.
 constant int tileColumns = 32;
 
-constexpr constant auto tileDescriptor = matmul2d_descriptor(
-    tileRows, tileColumns, static_cast<int>(dynamic_extent),
-    /* transpose_left */ false, /* transpose_right */ true);
+constexpr matmul2d_descriptor tileDescriptor(int tileRows) {
+    return matmul2d_descriptor(
+        tileRows, tileColumns, static_cast<int>(dynamic_extent),
+        /* transpose_left */ false, /* transpose_right */ true);
+}
 
 struct MatrixMultiplyParameters {
     uint rows;
@@ -30,14 +33,14 @@ struct MatrixMultiplyParameters {
 // output = accumulates ? output + factor * value : factor * value
 //
 //   input    rows x inner       half
-//   weights  columns x inner    half, int8 or int4: one row per output feature
+//   weights  columns x inner    half or int8, one row per output feature
 //   scales   columns            float
 //   bias     columns            float, read only when hasBias is set
 //   output   rows x columns     half
-template <typename WeightElement, typename WeightStorage>
+template <typename Weight, int tileRows>
 kernel void matrixMultiply(
     device half *inputData [[buffer(0)]],
-    device WeightStorage *weightData [[buffer(1)]],
+    device Weight *weightData [[buffer(1)]],
     device const float *scales [[buffer(2)]],
     device const float *bias [[buffer(3)]],
     device half *output [[buffer(4)]],
@@ -51,8 +54,8 @@ kernel void matrixMultiply(
 
     // Tensor extents and offsets put the contiguous dimension first.
     auto input = tensor<device half, Extents, tensor_inline>(inputData, Extents(inner, rows));
-    auto weights = tensor<device WeightElement, Extents, tensor_inline>(weightData, Extents(inner, columns));
-    matmul2d<tileDescriptor, execution_simdgroups<4>> multiply;
+    auto weights = tensor<device Weight, Extents, tensor_inline>(weightData, Extents(inner, columns));
+    matmul2d<tileDescriptor(tileRows), execution_simdgroups<2>> multiply;
 
     const int firstRow = int(tile.y) * tileRows;
     const int firstColumn = int(tile.x) * tileColumns;
@@ -78,15 +81,18 @@ kernel void matrixMultiply(
     }
 }
 
-template [[host_name("matrixMultiplyFloat16")]] kernel void matrixMultiply<half, half>(
-    device half *, device half *, device const float *, device const float *, device half *,
-    constant MatrixMultiplyParameters &, uint2);
-template [[host_name("matrixMultiplyInt8")]] kernel void matrixMultiply<int8_t, int8_t>(
-    device half *, device int8_t *, device const float *, device const float *, device half *,
-    constant MatrixMultiplyParameters &, uint2);
-template [[host_name("matrixMultiplyInt4")]] kernel void matrixMultiply<int4b_format, uchar>(
-    device half *, device uchar *, device const float *, device const float *, device half *,
-    constant MatrixMultiplyParameters &, uint2);
+#define INSTANTIATE_MULTIPLY(name, weight, tileRows) \
+    template [[host_name(name #tileRows)]] kernel void matrixMultiply<weight, tileRows>( \
+        device half *, device weight *, device const float *, device const float *, device half *, \
+        constant MatrixMultiplyParameters &, uint2);
+
+#define INSTANTIATE_HEIGHT(tileRows) \
+    INSTANTIATE_MULTIPLY("matrixMultiplyFloat16x", half, tileRows) \
+    INSTANTIATE_MULTIPLY("matrixMultiplyInt8x", int8_t, tileRows)
+
+INSTANTIATE_HEIGHT(32)
+INSTANTIATE_HEIGHT(64)
+INSTANTIATE_HEIGHT(96)
 
 struct BatchedMultiplyParameters {
     uint rows;
@@ -102,7 +108,7 @@ struct BatchedMultiplyParameters {
 //
 //   left     batch x rows x inner       half
 //   right    batch x columns x inner    half
-template <typename OutputElement>
+template <typename OutputElement, int tileRows>
 kernel void batchedMultiply(
     device half *leftData [[buffer(0)]],
     device half *rightData [[buffer(1)]],
@@ -119,7 +125,7 @@ kernel void batchedMultiply(
         leftData + tile.z * parameters.rows * parameters.inner, Extents(inner, rows));
     auto right = tensor<device half, Extents, tensor_inline>(
         rightData + tile.z * parameters.columns * parameters.inner, Extents(inner, columns));
-    matmul2d<tileDescriptor, execution_simdgroups<4>> multiply;
+    matmul2d<tileDescriptor(tileRows), execution_simdgroups<2>> multiply;
 
     const int firstRow = int(tile.y) * tileRows;
     const int firstColumn = int(tile.x) * tileColumns;
@@ -142,7 +148,7 @@ kernel void batchedMultiply(
     }
 }
 
-template [[host_name("batchedMultiplyFloat16")]] kernel void batchedMultiply<half>(
+template [[host_name("batchedMultiplyFloat16")]] kernel void batchedMultiply<half, 32>(
     device half *, device half *, device half *, constant BatchedMultiplyParameters &, uint3);
-template [[host_name("batchedMultiplyFloat32")]] kernel void batchedMultiply<float>(
+template [[host_name("batchedMultiplyFloat32")]] kernel void batchedMultiply<float, 32>(
     device half *, device half *, device float *, constant BatchedMultiplyParameters &, uint3);
