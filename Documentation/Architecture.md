@@ -8,9 +8,10 @@ The diagram shows the planned design. Edit it by opening [architecture.excalidra
 
 | Module | Responsibility | Status |
 |---|---|---|
-| `MetalRuntime` | GPU device, memory, kernels, command recording and timing. Shared by every engine and unaware of any model. | Started |
+| `MetalRuntime` | GPU device, memory, weight files, kernels, command recording and timing. Shared by every engine and unaware of any model. | Started |
 | `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | Availability check only |
-| `bhmetal` | Command-line tool for transcription and benchmarks. | `info` and `benchmark multiply` |
+| `bhmetal` | Command-line tool for transcription and benchmarks. | `info`, `inspect` and `benchmark multiply` |
+| `Tools/` | Python scripts that convert models and create reference outputs. Never shipped. | Done for both models |
 
 `MetalRuntime` isn't public. Its declarations use Swift's `package` access level, so it can change without breaking apps.
 
@@ -30,4 +31,8 @@ An app that supports macOS 15 can depend on the package and check `MetalSupport.
 
 ### Weight layout
 
-A weight matrix holds one row per output feature, the order used by PyTorch linear layers. int4 stores two values per byte, with the lower-indexed value in the low four bits. Each output feature has one float32 scale.
+A weight matrix holds one row per output feature, the order used by PyTorch linear layers. int4 stores two values per byte, with the lower-indexed value in the low four bits. Each output feature has one float32 scale. See [Weight format](WeightFormat.md).
+
+### Weight files are mapped, not loaded
+
+The GPU reads weights straight from the mapped file, so opening a model takes milliseconds and nothing is copied. macOS can drop those pages when memory is short and read them again later.
