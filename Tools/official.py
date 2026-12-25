@@ -63,6 +63,14 @@ class OfficialModel:
             for name in ("input_features", "attention_mask", "decoder_input_ids")
         }
 
+    def inputs_for(self, samples: np.ndarray, language: str | None, mode: str = "verbatim") -> dict[str, torch.Tensor]:
+        """The network's inputs for one piece of audio in any mode. Without a language, the model detects it."""
+        request = self.processor.apply_transcription_request(samples, language=language, transcript_mode=mode)
+        return {
+            name: request[name].to(self.device)
+            for name in ("input_features", "attention_mask", "decoder_input_ids")
+        }
+
     @torch.no_grad()
     def transcribe(self, clips: list[Clip], batch_size: int) -> Iterator[tuple[Clip, str]]:
         for start in range(0, len(clips), batch_size):
