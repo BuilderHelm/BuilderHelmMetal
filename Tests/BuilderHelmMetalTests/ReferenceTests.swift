@@ -149,6 +149,17 @@ struct ReferenceTests {
         }
     }
 
+    @Test("a word that is said 44 times doesn't get the model stuck", arguments: LocalModels.available)
+    func repetition(model: String) throws {
+        let engine = try CohereEngine(
+            modelFolder: LocalModels.converted(model, "float16"), context: try #require(sharedContext))
+        let word = try AudioFile.read(LocalModels.audio(model, "es_419-1664__row_000265"))[34_919..<43_477]
+        let samples = [[Float]](repeating: Array(word), count: 44).flatMap { $0 }
+        // A stuck model writes about 500 tokens. Nobody says more than ten per second.
+        let result = try engine.transcribe(samples, language: "es", isVerbatim: true)
+        #expect((44...235).contains(result.tokens.count), "\(result.text)")
+    }
+
     @Test("silence gives an empty transcript", arguments: LocalModels.available)
     func silence(model: String) throws {
         let engine = try CohereEngine(

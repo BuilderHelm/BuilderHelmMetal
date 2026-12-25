@@ -26,6 +26,12 @@ enum CohereLongAudio {
         return parts + [start..<samples.count]
     }
 
+    /// A quiet place near the middle, or nil if the halves would be too short.
+    static func middle(of samples: [Float]) -> Int? {
+        guard samples.count >= 2 * minimumLastSamples else { return nil }
+        return quietestWindow(in: samples, samples.count / 3..<samples.count * 2 / 3)
+    }
+
     /// Where the quietest window of a range starts.
     private static func quietestWindow(in samples: [Float], _ range: Range<Int>) -> Int {
         let starts = stride(from: range.lowerBound, to: range.upperBound - windowSamples, by: windowSamples)

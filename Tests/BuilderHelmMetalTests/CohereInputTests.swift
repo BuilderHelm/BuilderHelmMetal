@@ -95,6 +95,42 @@ struct CohereInputTests {
         #expect(parts.allSatisfy { $0.count <= Self.limit && $0.count >= 32_000 })
     }
 
+    @Test("a stuck clip is divided at a quiet place near its middle")
+    func middle() {
+        var samples = [Float](repeating: 0.5, count: 6 * 16_000)
+        for index in 0..<16_000 { samples[index] = 0 }
+        for index in 40_000..<41_600 { samples[index] = 0.01 }
+        #expect(CohereLongAudio.middle(of: samples) == 40_000)
+        #expect(CohereLongAudio.middle(of: [Float](repeating: 0, count: 63_999)) == nil)
+    }
+
+    private static let sentence = (100..<140).map(Int32.init)
+
+    @Test("a repetition that is too fast to be spoken means that the model is stuck")
+    func stuck() throws {
+        // Ten seconds hold at most 100 tokens.
+        let fast = try #require(
+            CohereRepetition(transcript: Self.sentence + [Int32](repeating: 7, count: 100), samples: 160_000))
+        #expect(fast.start == 40 && fast.period == 1)
+        let phrase = try #require(
+            CohereRepetition(transcript: (0..<50).flatMap { _ in [1, 2, 3, 2] as [Int32] }, samples: 160_000))
+        #expect(phrase.start == 0 && phrase.period == 4)
+        // The same tokens in an order that never repeats: the differences of the Thue-Morse sequence.
+        let irregular = (0..<200).map { Int32($0.nonzeroBitCount % 2) }
+        let differences = zip(irregular.dropFirst(), irregular).map { 8 + $0 - $1 }
+        let repetition = try #require(CohereRepetition(transcript: Self.sentence + differences, samples: 160_000))
+        #expect(repetition.start == 40 && repetition.period == 3)
+    }
+
+    @Test("ordinary text and repetitions that can be spoken are left alone")
+    func notStuck() {
+        #expect(CohereRepetition(transcript: Self.sentence + Self.sentence, samples: 16_000) == nil)
+        #expect(CohereRepetition(transcript: Self.sentence + [Int32](repeating: 7, count: 99), samples: 160_000) == nil)
+        #expect(CohereRepetition(transcript: [Int32](repeating: 7, count: 31), samples: 16_000) == nil)
+        #expect(CohereRepetition(transcript: [Int32](repeating: 7, count: 200) + Self.sentence, samples: 160_000) == nil)
+        #expect(CohereRepetition(transcript: [], samples: 0) == nil)
+    }
+
     @Test("parts are joined as the language is written")
     func joining() {
         #expect(CohereLongAudio.join(["One.", "", "Two."], language: "en") == "One. Two.")
