@@ -87,6 +87,34 @@ extension MetalContext {
 }
 
 extension Tensor {
+    /// The same memory seen as another shape, starting `offset` elements in. It must fit in this tensor.
+    package func view(_ shape: [Int], offset: Int = 0) throws -> Tensor {
+        let start = offset * elementType.bitWidth
+        let view = try Tensor(
+            buffer: buffer, byteOffset: byteOffset + start / 8, shape: shape, elementType: elementType)
+        guard offset >= 0, start.isMultiple(of: 8), start / 8 + view.byteCount <= byteCount else {
+            throw MetalRuntimeError.invalidShape("\(shape) at \(offset) does not fit in \(self.shape)")
+        }
+        return view
+    }
+
+    func require(_ elementType: ElementType) throws {
+        guard self.elementType == elementType else {
+            throw MetalRuntimeError.invalidShape("expected \(elementType), got \(self.elementType)")
+        }
+    }
+
+    func require(shape: [Int]) throws {
+        guard self.shape == shape else {
+            throw MetalRuntimeError.invalidShape("expected \(shape), got \(self.shape)")
+        }
+    }
+
+    func require(_ elementType: ElementType, shape: [Int]) throws {
+        try require(elementType)
+        try require(shape: shape)
+    }
+
     /// Copies the contents out as `Value`, whose size must match the element type.
     package func values<Value: BitwiseCopyable>(as type: Value.Type = Value.self) -> [Value] {
         precondition(byteCount.isMultiple(of: MemoryLayout<Value>.stride))

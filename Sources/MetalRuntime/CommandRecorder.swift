@@ -20,7 +20,26 @@ package final class CommandRecorder {
     /// Binds `tensors` to buffer indices 0, 1, 2…, then `parameters` to the index after them.
     package func dispatch<Parameters: BitwiseCopyable>(
         _ pipeline: any MTLComputePipelineState, tensors: [Tensor], parameters: Parameters,
-        threadgroups: MTLSize, threadsPerThreadgroup: MTLSize
+        threadgroupMemory: Int? = nil, threadgroups: MTLSize, threadsPerThreadgroup: MTLSize
+    ) {
+        bind(pipeline, tensors: tensors, parameters: parameters)
+        if let threadgroupMemory { encoder.setThreadgroupMemoryLength(threadgroupMemory, index: 0) }
+        encoder.dispatchThreadgroups(threadgroups, threadsPerThreadgroup: threadsPerThreadgroup)
+    }
+
+    /// Runs one thread for each element of a grid. The bindings are the same.
+    package func dispatch<Parameters: BitwiseCopyable>(
+        _ pipeline: any MTLComputePipelineState, tensors: [Tensor], parameters: Parameters, threads: MTLSize
+    ) {
+        bind(pipeline, tensors: tensors, parameters: parameters)
+        let width = pipeline.threadExecutionWidth
+        encoder.dispatchThreads(
+            threads, threadsPerThreadgroup: MTLSize(
+                width: width, height: pipeline.maxTotalThreadsPerThreadgroup / width, depth: 1))
+    }
+
+    private func bind<Parameters: BitwiseCopyable>(
+        _ pipeline: any MTLComputePipelineState, tensors: [Tensor], parameters: Parameters
     ) {
         encoder.setComputePipelineState(pipeline)
         for (index, tensor) in tensors.enumerated() {
@@ -29,7 +48,6 @@ package final class CommandRecorder {
         withUnsafeBytes(of: parameters) {
             encoder.setBytes($0.baseAddress!, length: $0.count, index: tensors.count)
         }
-        encoder.dispatchThreadgroups(threadgroups, threadsPerThreadgroup: threadsPerThreadgroup)
     }
 
     fileprivate func finish() throws -> CommandTiming {
