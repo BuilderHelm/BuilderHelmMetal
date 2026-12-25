@@ -1,0 +1,96 @@
+import Foundation
+import Metal
+
+/// How one tensor element is stored.
+package enum ElementType: String, CaseIterable, Sendable {
+    case float32, float16, int8
+    /// Signed, two elements per byte, with the lower-indexed element in the low four bits.
+    case int4
+
+    package var bitWidth: Int {
+        switch self {
+        case .float32: 32
+        case .float16: 16
+        case .int8: 8
+        case .int4: 4
+        }
+    }
+}
+
+/// A dense, row-major view of GPU memory. The last dimension is contiguous.
+package struct Tensor: @unchecked Sendable {
+    // Unchecked: a tensor describes memory but does not synchronise access to it. Callers must
+    // not touch the contents while a command that uses them is running.
+    package let buffer: any MTLBuffer
+    package let byteOffset: Int
+    package let shape: [Int]
+    package let elementType: ElementType
+
+    package var elementCount: Int { shape.reduce(1, *) }
+    package var byteCount: Int { elementCount * elementType.bitWidth / 8 }
+
+    package init(buffer: any MTLBuffer, byteOffset: Int = 0, shape: [Int], elementType: ElementType) throws {
+        let byteCount = try Self.byteCount(shape: shape, elementType: elementType)
+        let alignment = max(1, elementType.bitWidth / 8)
+        guard byteOffset >= 0, byteOffset.isMultiple(of: alignment), byteOffset <= buffer.length,
+              byteCount <= buffer.length - byteOffset
+        else {
+            throw MetalRuntimeError.invalidShape(
+                "\(shape) \(elementType) at byte \(byteOffset) does not fit a \(buffer.length)-byte buffer")
+        }
+        self.buffer = buffer
+        self.byteOffset = byteOffset
+        self.shape = shape
+        self.elementType = elementType
+    }
+
+    /// The bytes a tensor needs, or an error if the shape can't be stored.
+    fileprivate static func byteCount(shape: [Int], elementType: ElementType) throws -> Int {
+        guard let rowLength = shape.last, shape.allSatisfy({ $0 > 0 }) else {
+            throw MetalRuntimeError.invalidShape("dimensions must be positive, got \(shape)")
+        }
+        guard elementType != .int4 || rowLength.isMultiple(of: 2) else {
+            throw MetalRuntimeError.invalidShape("int4 rows must hold an even number of elements, got \(shape)")
+        }
+        let bits = try shape.reduce(elementType.bitWidth) { bits, dimension in
+            let (product, overflow) = bits.multipliedReportingOverflow(by: dimension)
+            guard !overflow else { throw MetalRuntimeError.invalidShape("\(shape) is too large") }
+            return product
+        }
+        return bits / 8
+    }
+}
+
+extension MetalContext {
+    /// Allocates a tensor in memory shared by the CPU and GPU. The contents are undefined.
+    package func makeTensor(shape: [Int], elementType: ElementType) throws -> Tensor {
+        let byteCount = try Tensor.byteCount(shape: shape, elementType: elementType)
+        guard byteCount <= device.maxBufferLength,
+              let buffer = device.makeBuffer(length: byteCount, options: .storageModeShared)
+        else { throw MetalRuntimeError.allocationFailed(byteCount: byteCount) }
+        return try Tensor(buffer: buffer, shape: shape, elementType: elementType)
+    }
+
+    /// Allocates a tensor and copies `values` into it.
+    package func makeTensor<Value: BitwiseCopyable>(
+        shape: [Int], elementType: ElementType, values: [Value]
+    ) throws -> Tensor {
+        let tensor = try makeTensor(shape: shape, elementType: elementType)
+        let byteCount = values.count * MemoryLayout<Value>.stride
+        guard byteCount == tensor.byteCount else {
+            throw MetalRuntimeError.invalidShape(
+                "\(shape) \(elementType) needs \(tensor.byteCount) bytes, got \(byteCount)")
+        }
+        values.withUnsafeBytes { tensor.buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: byteCount) }
+        return tensor
+    }
+}
+
+extension Tensor {
+    /// Copies the contents out as `Value`, whose size must match the element type.
+    package func values<Value: BitwiseCopyable>(as type: Value.Type = Value.self) -> [Value] {
+        precondition(byteCount.isMultiple(of: MemoryLayout<Value>.stride))
+        let start = buffer.contents().advanced(by: byteOffset).assumingMemoryBound(to: Value.self)
+        return Array(UnsafeBufferPointer(start: start, count: byteCount / MemoryLayout<Value>.stride))
+    }
+}
