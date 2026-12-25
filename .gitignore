@@ -1,0 +1,16 @@
+.build/
+.swiftpm/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+.DS_Store
+__pycache__/
+.venv/
+*.metallib
+*.air
+
+# Model weights and downloaded datasets are never committed.
+/Models/
+/Datasets/
+*.safetensors
+weights.bin
