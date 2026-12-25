@@ -6,6 +6,18 @@ BuilderHelmMetal runs speech models on the Mac's GPU. The engine code uses only 
 
 > **Status: in development.** There is no working transcription engine or release yet.
 
+## Requirements
+
+- Apple silicon with macOS 26 or later to run the engines
+- Xcode 26 or later to build
+
+The package also builds for macOS 15, so apps can depend on it and check `MetalSupport.current` at run time.
+
+## Documentation
+
+- [Architecture](Documentation/Architecture.md)
+- [Development](Documentation/Development.md)
+
 ## License
 
 The code is available under the [MIT License](LICENSE).
