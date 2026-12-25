@@ -34,13 +34,13 @@ The tools in `Tools/` prepare models and test data. They need [uv](https://docs.
 
 ```bash
 cd Tools
-uv run sources.py                                                   # download both official models (5.2 GB)
-uv run convert.py cohere-transcribe-2.0-nano --precision int8       # write Models/converted/…
-uv run check.py cohere-transcribe-2.0-nano int8                     # compare it with the original
-uv run reference.py cohere-transcribe-2.0-nano                      # save the official intermediate values
-uv run pytest                                                       # test the tools themselves
-../.build/release/bhmetal inspect ../Models/converted/cohere-transcribe-2.0-nano-int8
-../.build/release/bhmetal transcribe ../Models/converted/cohere-transcribe-2.0-nano-int8 clip.wav --language en
+uv run sources.py                                                       # download both official models (5.2 GB)
+uv run convert.py cohere-transcribe-2.0-nano --precision int8-int4      # write Models/converted/…
+uv run check.py cohere-transcribe-2.0-nano int8-int4                    # compare it with the original
+uv run reference.py cohere-transcribe-2.0-nano                          # save the official intermediate values
+uv run pytest                                                           # test the tools themselves
+../.build/release/bhmetal inspect ../Models/converted/cohere-transcribe-2.0-nano-int8-int4
+../.build/release/bhmetal transcribe ../Models/converted/cohere-transcribe-2.0-nano-int8-int4 clip.wav --language en
 ```
 
 `check.py` puts the converted weights back into Cohere's official implementation, so it measures the conversion alone, without the Metal engine. See [Weight format](WeightFormat.md).
@@ -51,10 +51,10 @@ After changing `archive.py`, update the fixture that the Swift tests read. `Tool
 
 Word error rate on all 647 clips of the FLEURS English test set, in verbatim mode. "Official" is Cohere's implementation in Transformers with the original weights.
 
-| Model | Official | Engine, `float16` | Engine, `int8` |
-|---|---|---|---|
-| 2.0 | 3.24% | 3.27% | 3.27% |
-| Nano | 3.99% | 4.01% | 4.01% |
+| Model | Official | Engine, `float16` | Engine, `int8` | Engine, `int8-int4` |
+|---|---|---|---|---|
+| 2.0 | 3.24% | 3.27% | 3.27% | 3.27% |
+| Nano | 3.99% | 4.01% | 4.00% | 4.01% |
 
 The 95% interval of every difference includes zero. The engine's dither differs from the official one, which changes a few words either way. With dither off on both sides, the `float16` engine produces the official tokens on all 28 clips Cohere publishes, in 14 languages.
 
@@ -62,7 +62,22 @@ To score another set, run `bhmetal evaluate`, which writes one transcript per li
 
 ## Benchmarks
 
-Close other GPU-heavy apps and connect the Mac to power. `benchmark multiply` reports GPU time for matrix products alone, so it is an upper bound on what an engine can reach, not a transcription speed.
+Close other GPU-heavy apps and connect the Mac to power.
+
+- `benchmark model` times one clip: each stage, each kernel, and a transcription after a pause of five seconds, when the GPU has gone idle.
+- `benchmark multiply` reports GPU time for matrix products alone, so it is an upper bound on what an engine can reach, not a transcription speed.
+- `evaluate` reports the speed over a whole set of clips.
+
+Results on an M5 with macOS 27 and the `int8-int4` models:
+
+| | 2.0 | Nano |
+|---|---|---|
+| Speed, 100 FLEURS English clips | 130 times real time | 367 times real time |
+| Median time per clip | 69 ms | 25 ms |
+| 10-second clip after a pause of 5 s | 137 ms | 56 ms |
+| GPU memory | 2.18 GB | 0.49 GB |
+
+The time after a pause varies by several milliseconds between runs. The table shows the median of seven runs.
 
 ## Source policy
 
