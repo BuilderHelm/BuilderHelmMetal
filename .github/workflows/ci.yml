@@ -31,3 +31,20 @@ jobs:
       # GPU tests are skipped on machines without Metal 4. This records whether they ran.
       - name: GPU support on this runner
         run: .build/release/bhmetal info || echo "::notice::This runner has no Metal 4 GPU, so the GPU tests were skipped."
+
+  tools:
+    name: Test the model tools
+    runs-on: macos-26
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: Tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-dependency-glob: Tools/uv.lock
+      - name: Tests
+        run: uv run --locked pytest
