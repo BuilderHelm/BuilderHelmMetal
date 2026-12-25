@@ -22,6 +22,24 @@ swift test
 
 GPU tests are skipped on machines without Metal 4. Run them on a supported Mac before merging kernel changes.
 
+## Convert the models
+
+The tools in `Tools/` prepare models and test data. They need [uv](https://docs.astral.sh/uv/) and aren't part of the shipped package. Everything they create goes to `Models/`, which Git ignores.
+
+```bash
+cd Tools
+uv run sources.py                                                   # download both official models (5.2 GB)
+uv run convert.py cohere-transcribe-2.0-nano --precision int8       # write Models/converted/…
+uv run check.py cohere-transcribe-2.0-nano int8                     # compare it with the original
+uv run reference.py cohere-transcribe-2.0-nano                      # save the official intermediate values
+uv run pytest                                                       # test the tools themselves
+../.build/release/bhmetal inspect ../Models/converted/cohere-transcribe-2.0-nano-int8
+```
+
+`check.py` puts the converted weights back into Cohere's official implementation, so it measures the conversion alone, without the Metal engine. See [Weight format](WeightFormat.md).
+
+After changing `archive.py`, update the fixture that the Swift tests read. `Tools/tests/test_archive.py` contains the function that writes it.
+
 ## Benchmarks
 
 Close other GPU-heavy apps and connect the Mac to power. `benchmark multiply` reports GPU time for matrix products alone, so it is an upper bound on what an engine can reach, not a transcription speed.

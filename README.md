@@ -16,6 +16,7 @@ The package also builds for macOS 15, so apps can depend on it and check `MetalS
 ## Documentation
 
 - [Architecture](Documentation/Architecture.md)
+- [Weight format](Documentation/WeightFormat.md)
 - [Development](Documentation/Development.md)
 
 ## License
