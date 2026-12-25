@@ -1,0 +1,22 @@
+[project]
+name = "builderhelm-metal-tools"
+version = "0"
+description = "Converts model weights for BuilderHelmMetal and creates reference outputs."
+requires-python = "==3.12.*"
+dependencies = [
+    "numpy",
+    "safetensors",
+    "soundfile",
+    "torch",
+    "transformers[audio]==5.27.1",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
