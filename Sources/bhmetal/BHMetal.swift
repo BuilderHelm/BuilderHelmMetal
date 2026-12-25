@@ -8,6 +8,7 @@ struct BHMetal {
         usage: bhmetal <command>
 
           info                  Show whether this Mac can run the Metal engines
+          inspect <folder>      Check a converted model and show what it contains
           benchmark multiply    Time the matrix multiplication kernels
           help                  Show this message
         """
@@ -16,6 +17,8 @@ struct BHMetal {
         do {
             switch Array(CommandLine.arguments.dropFirst()) {
             case ["info"]: try info()
+            case let arguments where arguments.count == 2 && arguments[0] == "inspect":
+                try ArchiveInspection.run(folder: URL(filePath: arguments[1]))
             case ["benchmark", "multiply"]: try MultiplyBenchmark.run()
             case ["help"], ["--help"], ["-h"]: print(usage)
             default:
