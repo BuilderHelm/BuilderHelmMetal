@@ -8,12 +8,14 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "BuilderHelmMetal", targets: ["BuilderHelmMetal"]),
+        .executable(name: "bhmetal", targets: ["bhmetal"]),
     ],
     targets: [
         // GPU layer shared by every engine. It knows nothing about any particular model.
         // Kernels ship as source: Metal's tensor operations can't be precompiled for macOS 15.
         .target(name: "MetalRuntime", resources: [.copy("Kernels")]),
         .target(name: "BuilderHelmMetal", dependencies: ["MetalRuntime"]),
+        .executableTarget(name: "bhmetal", dependencies: ["BuilderHelmMetal", "MetalRuntime"]),
         .testTarget(name: "MetalRuntimeTests", dependencies: ["MetalRuntime"]),
         .testTarget(name: "BuilderHelmMetalTests", dependencies: ["BuilderHelmMetal"]),
     ]
