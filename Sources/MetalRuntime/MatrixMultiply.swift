@@ -23,7 +23,8 @@ package struct MatrixMultiply: Sendable {
         case .float16: "matrixMultiplyFloat16"
         case .int8: "matrixMultiplyInt8"
         case .int4: "matrixMultiplyInt4"
-        case .float32: throw MetalRuntimeError.invalidShape("float32 weights are not supported")
+        case .float32, .int32:
+            throw MetalRuntimeError.invalidShape("\(weightType) weights are not supported")
         }
         pipeline = try context.kernels.pipeline(file: "MatrixMultiply", function: function)
         self.weightType = weightType

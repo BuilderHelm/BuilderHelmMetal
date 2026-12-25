@@ -16,7 +16,7 @@ let package = Package(
         .target(name: "MetalRuntime", resources: [.copy("Kernels")]),
         .target(name: "BuilderHelmMetal", dependencies: ["MetalRuntime"]),
         .executableTarget(name: "bhmetal", dependencies: ["BuilderHelmMetal", "MetalRuntime"]),
-        .testTarget(name: "MetalRuntimeTests", dependencies: ["MetalRuntime"]),
+        .testTarget(name: "MetalRuntimeTests", dependencies: ["MetalRuntime"], resources: [.copy("Fixtures")]),
         .testTarget(name: "BuilderHelmMetalTests", dependencies: ["BuilderHelmMetal"]),
     ]
 )

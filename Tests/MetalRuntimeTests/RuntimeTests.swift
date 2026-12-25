@@ -31,7 +31,7 @@ struct RuntimeTests {
     @Test("sizes each element type")
     func tensorSizes() throws {
         let context = try #require(sharedContext)
-        let expected: [ElementType: Int] = [.float32: 96, .float16: 48, .int8: 24, .int4: 12]
+        let expected: [ElementType: Int] = [.float32: 96, .float16: 48, .int32: 96, .int8: 24, .int4: 12]
         for type in ElementType.allCases {
             #expect(try context.makeTensor(shape: [4, 6], elementType: type).byteCount == expected[type])
         }

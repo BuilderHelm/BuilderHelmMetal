@@ -10,6 +10,9 @@ package enum MetalRuntimeError: Error, Equatable {
     case missingKernel(file: String, function: String)
     case allocationFailed(byteCount: Int)
     case invalidShape(String)
+    case invalidArchive(String)
+    case checksumMismatch(file: String)
+    case missingTensor(String)
     case commandFailed(label: String, message: String)
 }
 
@@ -32,6 +35,12 @@ extension MetalRuntimeError: LocalizedError {
             "Could not allocate \(byteCount) bytes of GPU memory."
         case .invalidShape(let message):
             "Invalid tensor shape: \(message)"
+        case .invalidArchive(let message):
+            "Invalid tensor archive: \(message)"
+        case .checksumMismatch(let file):
+            "\(file) is damaged: its checksum doesn't match the manifest."
+        case .missingTensor(let name):
+            "The archive has no tensor named \(name)."
         case .commandFailed(let label, let message):
             "GPU command \(label) failed: \(message)"
         }
