@@ -7,7 +7,7 @@
  "data": {
   "file": "tensors.bin",
   "byteCount": 16384,
-  "sha256": "4082984e7efe827698eaae05dc300c2912cdfcdfbcedbfcff77a7b6b292e7a68"
+  "sha256": "5f1df092c5ce70360b7585b963f481d429f8cb4afa5df9c3788a6f240113c558"
  },
  "tensors": {
   "float32": {
@@ -51,6 +51,14 @@
    ],
    "offset": 1024,
    "byteCount": 2
+  },
+  "int2": {
+   "type": "int2",
+   "shape": [
+    4
+   ],
+   "offset": 1280,
+   "byteCount": 1
   }
  }
 }

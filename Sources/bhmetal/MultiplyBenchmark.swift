@@ -10,7 +10,7 @@ enum MultiplyBenchmark {
         print("\(context.device.name), median of \(repetitions) runs, GPU time\n")
         print("weights   rows  columns  inner        time     TFLOP/s")
         for (rows, columns, inner) in [(125, 2304, 768), (125, 3840, 1280), (437, 3840, 1280)] {
-            for weightType in [ElementType.float16, .int8, .int4] {
+            for weightType in [ElementType.float16, .int8] {
                 let time = try measure(context, weightType: weightType, rows: rows, columns: columns, inner: inner)
                 let operations = 2 * Double(rows * columns * inner)
                 print(

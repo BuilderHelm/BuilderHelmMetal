@@ -15,6 +15,7 @@ def write_fixture(folder: Path) -> None:
     writer.add("int32", np.array([13764, -1]), "int32")
     writer.add("int8", np.array([[-127, 0, 127], [1, 2, 3]]), "int8")
     writer.add("int4", np.array([[-8, 7], [1, -1]]), "int4")
+    writer.add("int2", np.array([-3, -1, 1, 3]), "int2")
     writer.finish({"name": "fixture"})
 
 
@@ -33,6 +34,7 @@ def test_reads_back_what_it_wrote(tmp_path):
     assert archive["int32"].tolist() == [13764, -1]
     assert archive["int8"].tolist() == [[-127, 0, 127], [1, 2, 3]]
     assert archive["int4"].tolist() == [[-8, 7], [1, -1]]
+    assert archive["int2"].tolist() == [-3, -1, 1, 3]
 
 
 def test_int4_puts_the_first_value_in_the_low_bits():
@@ -43,10 +45,12 @@ def test_int4_puts_the_first_value_in_the_low_bits():
 
 def test_rejects_what_it_cannot_store(tmp_path):
     writer = ArchiveWriter(tmp_path)
-    with pytest.raises(ValueError, match="even number"):
+    with pytest.raises(ValueError, match="whole bytes"):
         writer.add("odd", np.zeros((2, 3)), "int4")
     with pytest.raises(ValueError, match="between"):
         writer.add("large", np.array([8, 0]), "int4")
+    with pytest.raises(ValueError, match="-3, -1, 1 or 3"):
+        writer.add("even", np.array([0, 1, 1, 1]), "int2")
     writer.add("once", np.zeros(2), "float32")
     with pytest.raises(ValueError, match="twice"):
         writer.add("once", np.zeros(2), "float32")

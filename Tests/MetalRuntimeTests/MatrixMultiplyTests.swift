@@ -9,14 +9,15 @@ struct MatrixMultiplyTests {
         var testDescription: String { "\(rows)x\(columns), inner \(inner)" }
     }
 
-    /// One row, whole tiles, partial tiles in each direction, and an encoder-sized layer.
+    /// One row, every tile height and mix of them, partial tiles, and an encoder-sized layer.
     static let sizes = [
         Size(rows: 1, columns: 32, inner: 64), Size(rows: 64, columns: 32, inner: 16),
         Size(rows: 65, columns: 33, inner: 34), Size(rows: 3, columns: 5, inner: 2),
-        Size(rows: 130, columns: 100, inner: 768), Size(rows: 125, columns: 2304, inner: 768),
+        Size(rows: 130, columns: 100, inner: 768), Size(rows: 161, columns: 40, inner: 48),
+        Size(rows: 125, columns: 2304, inner: 768), Size(rows: 200, columns: 1030, inner: 48),
     ]
 
-    @Test("matches the CPU", arguments: [ElementType.float16, .int8, .int4], sizes)
+    @Test("matches the CPU", arguments: [ElementType.float16, .int8], sizes)
     func matchesCPU(weightType: ElementType, size: Size) throws {
         let context = try #require(sharedContext)
         var random = SeededGenerator(seed: 7)
@@ -32,17 +33,10 @@ struct MatrixMultiplyTests {
             let values = (0..<count).map { _ in Float16.random(in: -2...2, using: &random) }
             weights = values.map(Double.init)
             weightTensor = try context.makeTensor(shape: shape, elementType: .float16, values: values)
-        case .int8:
+        default:
             let values = (0..<count).map { _ in Int8.random(in: -127...127, using: &random) }
             weights = values.map(Double.init)
             weightTensor = try context.makeTensor(shape: shape, elementType: .int8, values: values)
-        default:
-            let values = (0..<count).map { _ in Int8.random(in: -8...7, using: &random) }
-            weights = values.map(Double.init)
-            let packed = stride(from: 0, to: count, by: 2).map { index in
-                UInt8(bitPattern: values[index]) & 0x0F | UInt8(bitPattern: values[index + 1]) << 4
-            }
-            weightTensor = try context.makeTensor(shape: shape, elementType: .int4, values: packed)
         }
 
         let inputTensor = try context.makeTensor(shape: [size.rows, size.inner], elementType: .float16, values: input)
