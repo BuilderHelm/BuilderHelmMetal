@@ -87,10 +87,10 @@ package final class CohereEngine {
             try checkCancellation()
             let clip = part.count == samples.count ? samples : Array(samples[part])
             guard try containsSpeech(clip, prompt: prompt, timing: &timing) else { continue }
-            let written = try transcribeClip(
+            let transcripts = try transcribeAvoidingRepetition(
                 clip, prompt: prompt, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
-            tokens += written
-            texts.append(tokenizer.text(for: written))
+            tokens += transcripts.joined()
+            texts += transcripts.map(tokenizer.text)
         }
         return Result(text: CohereLongAudio.join(texts, language: language), tokens: tokens, timing: timing)
     }
@@ -109,7 +109,33 @@ package final class CohereEngine {
         return !tokenizer.text(for: tokens).isEmpty
     }
 
-    /// Runs the model on up to 35 seconds of audio.
+    /// Transcribes a clip in one piece, or in smaller ones where the model gets stuck.
+    ///
+    /// It loses its place when a word is repeated many times, for example. With less audio at once
+    /// it usually keeps it.
+    ///
+    /// - Returns: The tokens of each piece.
+    private func transcribeAvoidingRepetition(
+        _ samples: [Float], prompt: [Int32], addsDither: Bool, timing: inout Timing,
+        checkCancellation: () throws -> Void
+    ) throws -> [[Int32]] {
+        let tokens = try transcribeClip(
+            samples, prompt: prompt, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
+        let end = description.architecture.tokens.end
+        guard tokens.last != end, let repetition = CohereRepetition(transcript: tokens, samples: samples.count) else {
+            return [tokens]
+        }
+        guard let middle = CohereLongAudio.middle(of: samples) else {
+            return [tokens.prefix(repetition.start + repetition.period) + [end]]
+        }
+        return try [samples[..<middle], samples[middle...]].flatMap { half in
+            try transcribeAvoidingRepetition(
+                Array(half), prompt: prompt, addsDither: addsDither, timing: &timing,
+                checkCancellation: checkCancellation)
+        }
+    }
+
+    /// Runs the model on up to 35 seconds of audio. Stops early when the model is stuck.
     private func transcribeClip(
         _ samples: [Float], prompt: [Int32], addsDither: Bool, maximumTokens: Int = CohereDecoder.maximumTokens,
         timing: inout Timing, checkCancellation: () throws -> Void = {}
@@ -124,7 +150,11 @@ package final class CohereEngine {
             try decoder.recordMemory(in: recorder, encoderOutput: output)
         }
         var encoded = extracted
-        let tokens = try generate(prompt: prompt, maximumTokens: maximumTokens, checkCancellation: checkCancellation) {
+        let tokens = try generate(
+            prompt: prompt, maximumTokens: maximumTokens,
+            isStuck: { CohereRepetition(transcript: $0, samples: samples.count) != nil },
+            checkCancellation: checkCancellation
+        ) {
             try encoding.wait()
             encoded = clock.now
         }
@@ -190,9 +220,12 @@ package final class CohereEngine {
     /// Each step reads its input token from `sequence`, where the step before it wrote it, so steps
     /// can be queued before the CPU knows any of the tokens.
     ///
-    /// - Parameter waitForEncoder: Called once the first steps are queued behind the encoder.
+    /// - Parameters:
+    ///   - isStuck: Whether to stop after these tokens.
+    ///   - waitForEncoder: Called once the first steps are queued behind the encoder.
     private func generate(
-        prompt: [Int32], maximumTokens: Int, checkCancellation: () throws -> Void, waitForEncoder: () throws -> Void
+        prompt: [Int32], maximumTokens: Int, isStuck: ([Int32]) -> Bool, checkCancellation: () throws -> Void,
+        waitForEncoder: () throws -> Void
     ) throws -> [Int32] {
         // Allocated for each clip: steps left over from the previous clip may still be running.
         let sequence = try context.makeTensor(
@@ -222,7 +255,7 @@ package final class CohereEngine {
             try steps[tokens.count].wait()
             let token: [Int32] = try sequence.view([1], offset: prompt.count + tokens.count).values()
             tokens += token
-            if token[0] == description.architecture.tokens.end { break }
+            if token[0] == description.architecture.tokens.end || isStuck(tokens) { break }
             try submitStep()
         }
         return tokens

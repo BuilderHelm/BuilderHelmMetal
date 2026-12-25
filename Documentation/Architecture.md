@@ -56,6 +56,12 @@ The model invents words for short clips without speech, such as "Thank you." aft
 
 This was tuned on 331 single words and 728 snippets without speech, cut from the published clips or generated. On 190 other snippets, the quiet start of FLEURS clips, invented text went from 121 (Nano) and 131 (2.0) to none. The check cost one of the 100 words each model had right.
 
+### When the model gets stuck, it gets less audio at once
+
+Both models can get stuck and write the same few words until they reach the token limit, for example when somebody says a word 30 times. Cohere's implementation does the same. The engine stops once a repetition has more than 10 tokens per second of audio, which is faster than people speak. It then divides the clip at a quiet place near the middle and transcribes each half, which the models usually manage. Clips under four seconds aren't divided: there it keeps what is repeated once. Repetitions that somebody could have said stay as the model wrote them.
+
+In 78 synthetic recordings of words and phrases said 6 to 30 times, Nano got stuck in 19 and 2.0 in 12, and lost everything said afterwards. With this step, all of them kept the sentence at the end. In 4,908 clips with loud noise or no speech, it replaced 28 stuck transcripts of Nano and 21 of 2.0. It changed 1 of 11,850 other transcripts of Nano and none of 2.0. Repetitions slower than the limit still get through, mostly in clips without speech.
+
 ### The public API runs one transcription at a time
 
 `CohereTranscribe` does all work on its own serial queue, because waiting for the GPU would block Swift's shared threads. Cancelling the task stops the transcription at the next token. Work the GPU has already started finishes first: at most 129 ms in 30 tries with 2.0 on an M5, and 28 ms with Nano.

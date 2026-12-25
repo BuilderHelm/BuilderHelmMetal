@@ -78,10 +78,10 @@ The FLEURS test set in 14 languages, 9,898 clips:
 | Polish | 2.81% | 2.81% | 2.75% | 5.79% | 5.77% | 5.82% |
 | Portuguese | 2.87% | 2.87% | 2.90% | 3.72% | 3.72% | 3.79% |
 | Spanish | 2.23% | 2.23% | 2.25% | 2.92% | 2.91% | 2.92% |
-| Vietnamese | 3.65% | 3.65% | 3.63% | 6.40% | 6.37% | 6.33% |
-| **Average** | 3.71% | 3.71% | 3.70% | 5.32% | 5.31% | 5.32% |
+| Vietnamese | 3.65% | 3.65% | 3.63% | 6.40% | 5.75% | 5.73% |
+| **Average** | 3.71% | 3.71% | 3.70% | 5.32% | 5.26% | 5.28% |
 
-The engine matches the official implementation, and the smaller weights change no language by more than 0.10 points.
+The engine matches the official implementation, and the smaller weights change no language by more than 0.10 points. Vietnamese is better with Nano because of one clip on which the official implementation repeats a word more than 150 times. See [When the model gets stuck](Architecture.md#when-the-model-gets-stuck-it-gets-less-audio-at-once).
 
 English FLEURS clips mixed with noise from offices and homes, and 11 TED talks of up to 25 minutes:
 
@@ -96,7 +96,6 @@ Things to know about these numbers:
 
 - **Brackets count.** Both models sometimes put a spoken aside in brackets. The usual normalizers delete text in brackets, so `score.py` removes the brackets first. Published rates that skip this step aren't comparable.
 - **Dither changes a few words.** The engine's dither differs from the official one. With dither off on both sides, the `float16` engine produces the official tokens on all 28 clips Cohere publishes.
-- **Nano can get stuck.** It repeats one word until the limit in 1 of the 9,898 clips. The official implementation does the same on that clip. 2.0 never did.
 - **Nano can skip a phrase in long audio.** It left out eight words in the 2.5 hours of talks.
 
 ## Benchmarks
