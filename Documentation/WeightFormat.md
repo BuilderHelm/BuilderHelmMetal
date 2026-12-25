@@ -26,7 +26,7 @@ Opening an archive checks sizes, alignment and bounds. `verifyChecksum` also rea
 
 ## Converted models
 
-A model folder also holds Cohere's `tokenizer.json`. `metadata` records the model name, precision, source repository and revision, and the dimensions the engine needs.
+A model folder also holds Cohere's `tokenizer.json`. The published models, [Cohere Transcribe 2](https://huggingface.co/BuilderHelm/Cohere-Transcribe-2-Metal) and [Nano](https://huggingface.co/BuilderHelm/Cohere-Transcribe-2-Nano-Metal), have the `int8-int4` precision. `metadata` records the model name, precision, source repository and revision, and the dimensions the engine needs.
 
 Weight matrices are stored as `<name>.weight`, one row per output feature, with their scales in `<name>.scale`. The real weight is the stored value times its scale. float16, int8 and int2 matrices have one float32 scale per row. int4 matrices have one float16 scale for every 32 consecutive weights of a row. All other tensors are float32, which holds the original bfloat16 values exactly.
 
