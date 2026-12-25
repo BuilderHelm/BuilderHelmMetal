@@ -47,10 +47,19 @@ enum Transcription {
         }
     }
 
-    private struct ManifestEntry: Decodable {
+    struct ManifestEntry: Decodable {
         let id: String
         let audio: String
         let language: String?
+
+        func audioFile(in manifest: URL) -> URL { URL(filePath: audio, relativeTo: manifest) }
+    }
+
+    /// The clips of a JSON Lines manifest. Each line has `id`, `audio` and, optionally, `language`.
+    static func readManifest(_ file: URL) throws -> [ManifestEntry] {
+        try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map {
+            try JSONDecoder().decode(ManifestEntry.self, from: Data($0.utf8))
+        }
     }
 
     private struct Record: Encodable {
@@ -65,9 +74,7 @@ enum Transcription {
     /// Transcribes every clip of a JSON Lines manifest and saves transcripts and times for scoring.
     static func evaluate(_ options: Options) throws {
         let manifest = options.inputs[0], output = options.inputs[1]
-        let entries = try String(contentsOf: manifest, encoding: .utf8).split(separator: "\n").map {
-            try JSONDecoder().decode(ManifestEntry.self, from: Data($0.utf8))
-        }
+        let entries = try readManifest(manifest)
         let engine = try CohereEngine(modelFolder: options.modelFolder, context: try MetalContext())
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -75,7 +82,7 @@ enum Transcription {
         var lines = Data()
         var audioSeconds = 0.0, elapsed = 0.0
         for (index, entry) in entries.enumerated() {
-            let samples = try AudioFile.read(URL(filePath: entry.audio, relativeTo: manifest))
+            let samples = try AudioFile.read(entry.audioFile(in: manifest))
             let language = entry.language ?? options.language
             // Compiling kernels and reading the weights from disk happens once, before timing starts.
             if index == 0 { _ = try engine.transcribe(samples, language: language, isVerbatim: options.isVerbatim) }
