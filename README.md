@@ -4,7 +4,7 @@ Speech recognition engines for Apple silicon, written directly in Metal and Swif
 
 BuilderHelmMetal runs speech models on the Mac's GPU. The engine code uses only Apple's frameworks. The first engine targets [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and [Cohere Transcribe 2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano).
 
-> **Status: in development.** There is no working transcription engine or release yet.
+> **Status: in development.** The Cohere engine works from the command line, but it has no public API or release yet.
 
 ## Requirements
 
