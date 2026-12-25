@@ -2,7 +2,7 @@
 
 ![Architecture diagram](Images/architecture.png)
 
-The diagram shows the planned design. Edit it by opening [architecture.excalidraw](Images/architecture.excalidraw) at [excalidraw.com](https://excalidraw.com).
+To edit the diagram, open [architecture.excalidraw](Images/architecture.excalidraw) at [excalidraw.com](https://excalidraw.com).
 
 ## Modules
 
@@ -10,8 +10,8 @@ The diagram shows the planned design. Edit it by opening [architecture.excalidra
 |---|---|---|
 | `MetalRuntime` | GPU device, memory, weight files, kernels, command recording and timing, and operations such as attention and convolution. Shared by every engine and unaware of any model. | Working |
 | `BuilderHelmMetal` | Public Swift API and the engines, one folder each under `Engines/`. | `CohereTranscribe` transcribes audio of any length |
-| `bhmetal` | Command-line tool for transcription and benchmarks. | `transcribe`, `evaluate`, `inspect`, `info`, `benchmark model` and `benchmark multiply` |
-| `Tools/` | Python scripts that convert models and create reference outputs. Never shipped. | Done for both models |
+| `bhmetal` | Command-line tool for transcription and benchmarks. | Run `bhmetal help` for its commands |
+| `Tools/` | Python scripts that convert models, create reference outputs and measure accuracy. Never shipped. | Done for both models |
 
 `MetalRuntime` isn't public. Its declarations use Swift's `package` access level, so it can change without breaking apps.
 

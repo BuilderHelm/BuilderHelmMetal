@@ -47,6 +47,18 @@ uv run pytest                                                           # test t
 
 After changing `archive.py`, update the fixture that the Swift tests read. `Tools/tests/test_archive.py` contains the function that writes it.
 
+## Release
+
+1. Update `CHANGELOG.md`, the results in `README.md` and in `ModelCards/`, and the version in the `README.md` example.
+2. Run all tests on a Mac with Metal 4, with both models converted.
+3. If the weights or model cards changed, run `uv run release.py` in `Tools/`. It writes the folders for Hugging Face to `Models/release/`. Upload each one, then download it again and run `bhmetal inspect` on it:
+
+   ```bash
+   uvx hf upload BuilderHelm/Cohere-Transcribe-2-Nano-Metal ../Models/release/Cohere-Transcribe-2-Nano-Metal .
+   ```
+
+4. Merge to `main`, tag the commit with the version, such as `0.1.0`, and create a GitHub release with the text from the changelog.
+
 ## Accuracy
 
 `testsets.py` downloads three public test sets, `bhmetal evaluate` transcribes one, and `score.py` compares the transcripts with the reference texts. `check.py` transcribes the same sets with Cohere's implementation.
