@@ -52,20 +52,25 @@ package struct LayerOperations: Sendable {
 
     /// Splits each input row in two halves and multiplies them, one through an activation.
     package func recordGate(_ gate: Gate, in recorder: CommandRecorder, input: Tensor, output: Tensor) throws {
-        guard output.shape.count == 2 else { throw MetalRuntimeError.invalidShape("gate output \(output.shape)") }
+        guard output.shape.count == 2, output.shape[1].isMultiple(of: 4) else {
+            throw MetalRuntimeError.invalidShape("gate output \(output.shape)")
+        }
         try input.require(.float16, shape: [output.shape[0], output.shape[1] * 2])
         try output.require(.float16)
-        recorder.dispatchPerElement(
+        recorder.dispatchGrid(
             gate == .silu ? siluGate : sigmoidGate, tensors: [input, output],
-            parameters: UInt32(output.shape[1]), rows: output.shape[0], columns: output.shape[1])
+            parameters: UInt32(output.shape[1]), rows: output.shape[0],
+            columns: output.shape[1] / 4)
     }
 
     package func recordSiLU(in recorder: CommandRecorder, values: Tensor) throws {
-        guard values.shape.count == 2 else { throw MetalRuntimeError.invalidShape("activation \(values.shape)") }
+        guard values.shape.count == 2, values.shape[1].isMultiple(of: 4) else {
+            throw MetalRuntimeError.invalidShape("activation \(values.shape)")
+        }
         try values.require(.float16)
-        recorder.dispatchPerElement(
+        recorder.dispatchGrid(
             silu, tensors: [values], parameters: UInt32(values.shape[1]),
-            rows: values.shape[0], columns: values.shape[1])
+            rows: values.shape[0], columns: values.shape[1] / 4)
     }
 
     /// Looks up one row of `weights` for each token. Every token must be a valid row index.
@@ -78,7 +83,7 @@ package struct LayerOperations: Sendable {
         try tokens.require(.int32)
         try scales.require(.float32, shape: [weights.shape[0]])
         try output.require(.float16, shape: [tokens.shape[0], weights.shape[1]])
-        recorder.dispatchPerElement(
+        recorder.dispatchGrid(
             weights.elementType == .int8 ? embedInt8 : embedFloat16, tensors: [tokens, weights, scales, output],
             parameters: UInt32(weights.shape[1]), rows: tokens.shape[0], columns: weights.shape[1])
     }
@@ -88,8 +93,8 @@ package struct LayerOperations: Sendable {
 let simdgroupLanes = 32
 
 extension CommandRecorder {
-    /// Runs one thread for each element of a rows × columns grid.
-    fileprivate func dispatchPerElement<Parameters: BitwiseCopyable>(
+    /// Runs one thread for each cell of a rows × columns grid.
+    fileprivate func dispatchGrid<Parameters: BitwiseCopyable>(
         _ pipeline: any MTLComputePipelineState, tensors: [Tensor], parameters: Parameters, rows: Int, columns: Int
     ) {
         dispatch(

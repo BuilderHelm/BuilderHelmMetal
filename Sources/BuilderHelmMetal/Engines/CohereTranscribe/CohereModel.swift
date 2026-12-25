@@ -55,7 +55,9 @@ struct CohereOperations: Sendable {
     let attention: AttentionOperations
     let attentionScores: BatchedMultiply
     let attentionOutput: BatchedMultiply
+    let tokenChoice: TokenChoice
     private let multiply: [ElementType: MatrixMultiply]
+    private let multiplyFew: [ElementType: VectorMultiply]
 
     init(context: MetalContext, weightTypes: Set<ElementType>) throws {
         layers = try LayerOperations(context: context)
@@ -63,9 +65,14 @@ struct CohereOperations: Sendable {
         attention = try AttentionOperations(context: context)
         attentionScores = try BatchedMultiply(context: context, outputType: .float32)
         attentionOutput = try BatchedMultiply(context: context, outputType: .float16)
-        multiply = try Dictionary(uniqueKeysWithValues: weightTypes.map {
+        // Only the decoder uses the smallest types, and it never has many rows.
+        multiply = try Dictionary(uniqueKeysWithValues: weightTypes.subtracting([.int4, .int2]).map {
             ($0, try MatrixMultiply(context: context, weightType: $0))
         })
+        multiplyFew = try Dictionary(uniqueKeysWithValues: weightTypes.map {
+            ($0, try VectorMultiply(context: context, weightType: $0))
+        })
+        tokenChoice = try TokenChoice(context: context)
     }
 
     /// `output = linear(input)`, or `output += factor * linear(input)`.
@@ -78,6 +85,20 @@ struct CohereOperations: Sendable {
         try multiply.record(
             in: recorder, input: input, weights: linear.weight, scales: linear.scale, bias: linear.bias,
             output: output, addingTo: factor)
+    }
+
+    /// The same for the few rows a decoder handles at a time, with the normalization before the product
+    /// and the gate after it built in. `linear` must not have a bias.
+    func recordFew(
+        _ linear: Linear, in recorder: CommandRecorder, input: Tensor, norm: RootMeanSquareNorm? = nil,
+        output: Tensor, gates: Bool = false, accumulates: Bool = false
+    ) throws {
+        guard let multiply = multiplyFew[linear.weight.elementType], linear.bias == nil else {
+            throw MetalRuntimeError.invalidShape("no kernel for \(linear.weight.elementType) weights")
+        }
+        try multiply.record(
+            in: recorder, input: input, norm: norm, weights: linear.weight, scales: linear.scale, output: output,
+            gates: gates, accumulates: accumulates)
     }
 }
 
@@ -93,6 +114,11 @@ struct CohereWeights {
     let archive: TensorArchive<CohereModelDescription>
 
     func tensor(_ name: String) throws -> Tensor { try archive.tensor(name) }
+
+    /// A matrix that only some precisions include.
+    func optionalLinear(_ name: String) throws -> Linear? {
+        archive.tensors["\(name).weight"] == nil ? nil : try linear(name, hasBias: false)
+    }
 
     func linear(_ name: String, hasBias: Bool) throws -> Linear {
         Linear(

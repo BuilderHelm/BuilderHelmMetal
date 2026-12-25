@@ -20,6 +20,8 @@ final class CohereAudioFeatures: @unchecked Sendable {
     private static let logGuard: Float = 0x1p-24
     private static let normEpsilon = 1e-5
     private static let ditherLevel: Float = 1e-5
+    /// The frames are split between this many threads.
+    private static let parts = 4
 
     /// A Hann window centered in the FFT frame.
     private let window: [Float]
@@ -53,16 +55,31 @@ final class CohereAudioFeatures: @unchecked Sendable {
         let frames = samples.count / Self.hopLength
         guard frames > 0 else { return [] }
 
-        var mel = [Float](repeating: 0, count: frames * Self.melBins)
-        let power = powerSpectrum(
-            emphasize(addsDither ? vDSP.add(samples, dither[..<samples.count]) : samples), frames: frames)
-        vDSP_mmul(
-            power, 1, filters, 1, &mel, 1,
-            vDSP_Length(frames), vDSP_Length(Self.melBins), vDSP_Length(Self.frequencies))
-        vDSP.add(Self.logGuard, mel, result: &mel)
-        vForce.log(mel, result: &mel)
+        let padded = emphasize(addsDither ? vDSP.add(samples, dither[..<samples.count]) : samples)
+        var mel = [Float](unsafeUninitializedCapacity: frames * Self.melBins) { mel, count in
+            // Each part writes its own rows, so the parts can run at the same time.
+            nonisolated(unsafe) let rows = mel.baseAddress!
+            DispatchQueue.concurrentPerform(iterations: Self.parts) { part in
+                let range = frames * part / Self.parts..<frames * (part + 1) / Self.parts
+                guard !range.isEmpty else { return }
+                let output = UnsafeMutableBufferPointer(
+                    start: rows + range.lowerBound * Self.melBins, count: range.count * Self.melBins)
+                extractLogMel(padded, frames: range, output: output)
+            }
+            count = frames * Self.melBins
+        }
         normalize(&mel, frames: frames)
         return mel
+    }
+
+    private func extractLogMel(_ samples: [Float], frames: Range<Int>, output: UnsafeMutableBufferPointer<Float>) {
+        let power = powerSpectrum(samples, frames: frames)
+        vDSP_mmul(
+            power, 1, filters, 1, output.baseAddress!, 1,
+            vDSP_Length(frames.count), vDSP_Length(Self.melBins), vDSP_Length(Self.frequencies))
+        var guardValue = Self.logGuard, count = Int32(output.count)
+        vDSP_vsadd(output.baseAddress!, 1, &guardValue, output.baseAddress!, 1, vDSP_Length(output.count))
+        vvlogf(output.baseAddress!, output.baseAddress!, &count)
     }
 
     /// Boosts high frequencies, and pads both ends so that frames are centered on their time.
@@ -70,22 +87,27 @@ final class CohereAudioFeatures: @unchecked Sendable {
         let padding = Self.fftLength / 2
         var padded = [Float](repeating: 0, count: samples.count + Self.fftLength)
         padded[padding] = samples[0]
-        for index in 1..<samples.count {
-            padded[padding + index] = samples[index] - Self.preemphasis * samples[index - 1]
+        padded.withUnsafeMutableBufferPointer { padded in
+            samples.withUnsafeBufferPointer { samples in
+                var factor = -Self.preemphasis
+                let first = samples.baseAddress!, output = padded.baseAddress! + padding + 1
+                vDSP_vsma(first, 1, &factor, first + 1, 1, output, 1, vDSP_Length(samples.count - 1))
+            }
         }
         return padded
     }
 
-    private func powerSpectrum(_ samples: [Float], frames: Int) -> [Float] {
+    /// Four times the power of each frequency, because vDSP returns twice the transform.
+    private func powerSpectrum(_ samples: [Float], frames: Range<Int>) -> [Float] {
         let half = Self.fftLength / 2
-        var power = [Float](repeating: 0, count: frames * Self.frequencies)
+        var power = [Float](repeating: 0, count: frames.count * Self.frequencies)
         var windowed = [Float](repeating: 0, count: Self.fftLength)
         var real = [Float](repeating: 0, count: half), imaginary = [Float](repeating: 0, count: half)
         samples.withUnsafeBufferPointer { samples in
             real.withUnsafeMutableBufferPointer { real in
                 imaginary.withUnsafeMutableBufferPointer { imaginary in
                     var split = DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
-                    for frame in 0..<frames {
+                    for (index, frame) in frames.enumerated() {
                         vDSP_vmul(
                             samples.baseAddress! + frame * Self.hopLength, 1, window, 1, &windowed, 1,
                             vDSP_Length(Self.fftLength))
@@ -93,14 +115,11 @@ final class CohereAudioFeatures: @unchecked Sendable {
                             vDSP_ctoz($0.bindMemory(to: DSPComplex.self).baseAddress!, 2, &split, 1, vDSP_Length(half))
                         }
                         vDSP_fft_zrip(setup, &split, 1, Self.fftLog2, FFTDirection(FFT_FORWARD))
-                        // vDSP returns twice the transform, and packs the last frequency into the
-                        // first imaginary value.
-                        let row = frame * Self.frequencies
-                        power[row] = real[0] * real[0] / 4
-                        power[row + half] = imaginary[0] * imaginary[0] / 4
-                        for bin in 1..<half {
-                            power[row + bin] = (real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) / 4
-                        }
+                        // vDSP packs the last frequency into the first imaginary value.
+                        let row = index * Self.frequencies
+                        vDSP_zvmags(&split, 1, &power[row], 1, vDSP_Length(half))
+                        power[row] = real[0] * real[0]
+                        power[row + half] = imaginary[0] * imaginary[0]
                     }
                 }
             }
@@ -114,12 +133,26 @@ final class CohereAudioFeatures: @unchecked Sendable {
             vDSP.clear(&mel)
             return
         }
-        for bin in 0..<Self.melBins {
-            let indices = stride(from: bin, to: mel.count, by: Self.melBins)
-            let mean = indices.reduce(0.0) { $0 + Double(mel[$1]) } / Double(frames)
-            let squares = indices.reduce(0.0) { $0 + (Double(mel[$1]) - mean) * (Double(mel[$1]) - mean) }
-            let deviation = (squares / Double(frames - 1)).squareRoot() + Self.normEpsilon
-            for index in indices { mel[index] = Float((Double(mel[index]) - mean) / deviation) }
+        // One pass over the rows for each sum, in double precision, which float would lose.
+        let bins = Self.melBins
+        var means = [Double](repeating: 0, count: bins), squares = means
+        mel.withUnsafeMutableBufferPointer { mel in
+            for row in 0..<frames {
+                for bin in 0..<bins { means[bin] += Double(mel[row * bins + bin]) }
+            }
+            for bin in 0..<bins { means[bin] /= Double(frames) }
+            for row in 0..<frames {
+                for bin in 0..<bins {
+                    let difference = Double(mel[row * bins + bin]) - means[bin]
+                    squares[bin] += difference * difference
+                }
+            }
+            let factors = squares.map { 1 / (($0 / Double(frames - 1)).squareRoot() + Self.normEpsilon) }
+            for row in 0..<frames {
+                for bin in 0..<bins {
+                    mel[row * bins + bin] = Float((Double(mel[row * bins + bin]) - means[bin]) * factors[bin])
+                }
+            }
         }
     }
 
@@ -157,7 +190,7 @@ final class CohereAudioFeatures: @unchecked Sendable {
             for index in 0..<frequencies {
                 let frequency = nyquist * Double(index) / Double(frequencies - 1)
                 let height = min((frequency - left) / (center - left), (right - frequency) / (right - center))
-                filters[index * melBins + bin] = Float(max(0, height) * 2 / (right - left))
+                filters[index * melBins + bin] = Float(max(0, height) * 2 / (right - left)) / 4  // See powerSpectrum.
             }
         }
         return filters

@@ -10,6 +10,8 @@ final class CohereDecoder {
     private let architecture: CohereModelDescription.Architecture
     private let encoderProjection: Linear
     private let embedding: Linear
+    /// A smaller, less exact copy of the embedding for finding likely tokens.
+    private let shortlist: Linear?
     private let layers: [Layer]
     private let outputNorm: Tensor
     private let rotation: Tensor
@@ -24,6 +26,7 @@ final class CohereDecoder {
         architecture = weights.archive.metadata.architecture
         encoderProjection = try weights.linear("decoder.encoderProjection", hasBias: false)
         embedding = try weights.linear("decoder.embedding", hasBias: false)
+        shortlist = try weights.optionalLinear("decoder.embedding.shortlist")
         layers = try (0..<architecture.decoder.layers).map { try Layer(weights, name: "decoder.layers.\($0)") }
         outputNorm = try weights.tensor("decoder.outputNorm")
         rotation = try context.makeRotation(
@@ -49,7 +52,7 @@ final class CohereDecoder {
             let shape = [frames, decoder.heads, decoder.headWidth]
             try operations.attention.recordSplit(
                 in: recorder, input: pairs,
-                norm: .init(weight: layer.crossAttention.keyNorm, epsilon: architecture.normEpsilon),
+                norm: norm(layer.crossAttention.keyNorm),
                 layout: .rowsHeadsElements, output: try cache.memoryKeys.view(shape))
             try operations.attention.recordSplit(
                 in: recorder, input: pairs, columnOffset: attentionWidth, layout: .rowsHeadsElements,
@@ -58,7 +61,7 @@ final class CohereDecoder {
         memoryFrames = frames
     }
 
-    /// Runs `tokens`, the first of which is at `position`, and returns one normalized vector for each.
+    /// Runs `tokens`, the first of which is at `position`, and returns one vector for each.
     /// Positions before that must have been run already for the same clip.
     func record(in recorder: CommandRecorder, tokens: Tensor, position: Int) throws -> Tensor {
         let decoder = architecture.decoder
@@ -74,19 +77,31 @@ final class CohereDecoder {
             try recordCrossAttention(layer.crossAttention, cache, in: recorder, state: state)
             try recordFeedForward(layer.feedForward, in: recorder, state: state)
         }
-        return try recordNorm(outputNorm, in: recorder, state: state)
+        return state
     }
 
     /// Scores every token of the vocabulary for each row of the decoder's output.
     func recordLogits(in recorder: CommandRecorder, input: Tensor, output: Tensor) throws {
-        try operations.record(embedding, in: recorder, input: input, output: output)
+        try operations.recordFew(embedding, in: recorder, input: input, norm: norm(outputNorm), output: output)
     }
 
-    private func recordNorm(_ weight: Tensor, in recorder: CommandRecorder, state: Tensor) throws -> Tensor {
-        let normalized = try workspace.normalized.view(state.shape)
-        try operations.layers.recordNorm(
-            in: recorder, input: state, weight: weight, epsilon: architecture.normEpsilon, output: normalized)
-        return normalized
+    /// Picks the most likely token after one row of the decoder's output.
+    ///
+    /// - Parameter scores: Scratch memory for one float16 per token of the vocabulary.
+    func recordChoice(in recorder: CommandRecorder, input: Tensor, scores: Tensor, output: Tensor) throws {
+        guard let shortlist else {
+            try recordLogits(in: recorder, input: input, output: scores)
+            return try operations.tokenChoice.record(in: recorder, scores: scores, output: output)
+        }
+        try operations.recordFew(shortlist, in: recorder, input: input, norm: norm(outputNorm), output: scores)
+        // The rest of the normalization is one factor for all scores, which doesn't change the order.
+        try operations.tokenChoice.record(
+            in: recorder, roughScores: scores, input: input, inputWeight: outputNorm, weights: embedding.weight,
+            scales: embedding.scale, output: output)
+    }
+
+    private func norm(_ weight: Tensor) -> RootMeanSquareNorm {
+        RootMeanSquareNorm(weight: weight, epsilon: architecture.normEpsilon)
     }
 
     private func recordSelfAttention(
@@ -96,62 +111,60 @@ final class CohereDecoder {
         let queryWidth = decoder.heads * decoder.headWidth
         let keyWidth = decoder.keyValueHeads * decoder.headWidth
         let projected = try workspace.expanded.view([rows, queryWidth + keyWidth * 2])
-        try operations.record(
-            module.input, in: recorder, input: try recordNorm(module.norm, in: recorder, state: state),
-            output: projected)
-
-        let queries = try workspace.queries.view([rows, decoder.heads, decoder.headWidth])
-        let added = [rows, decoder.keyValueHeads, decoder.headWidth]
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, norm: .init(weight: module.queryNorm, epsilon: architecture.normEpsilon),
-            rotation: rotation, firstPosition: position, layout: .rowsHeadsElements, output: queries)
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, columnOffset: queryWidth,
-            norm: .init(weight: module.keyNorm, epsilon: architecture.normEpsilon),
-            rotation: rotation, firstPosition: position, layout: .rowsHeadsElements,
-            output: try cache.keys.view(added, offset: position * keyWidth))
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, columnOffset: queryWidth + keyWidth, layout: .rowsHeadsElements,
-            output: try cache.values.view(added, offset: position * keyWidth))
+        try operations.recordFew(
+            module.input, in: recorder, input: state, norm: norm(module.norm), output: projected)
 
         let stored = [position + rows, decoder.keyValueHeads, decoder.headWidth]
+        let keys = try cache.keys.view(stored), values = try cache.values.view(stored)
         let attended = try workspace.gated.view([rows, queryWidth])
-        try operations.attention.recordCachedAttention(
-            in: recorder, queries: queries, keys: try cache.keys.view(stored), values: try cache.values.view(stored),
-            causalFrom: position, output: attended)
-        try operations.record(module.output, in: recorder, input: attended, output: state, addingTo: 1)
+        if rows == 1 {
+            try operations.attention.recordSelfAttention(
+                in: recorder, projected: projected, queryNorm: norm(module.queryNorm), keyNorm: norm(module.keyNorm),
+                rotation: rotation, keys: keys, values: values, output: attended)
+        } else {
+            let queries = try workspace.queries.view([rows, decoder.heads, decoder.headWidth])
+            let added = [rows, decoder.keyValueHeads, decoder.headWidth]
+            try recorder.concurrently {
+                try operations.attention.recordSplit(
+                    in: recorder, input: projected, norm: norm(module.queryNorm),
+                    rotation: rotation, firstPosition: position, layout: .rowsHeadsElements, output: queries)
+                try operations.attention.recordSplit(
+                    in: recorder, input: projected, columnOffset: queryWidth, norm: norm(module.keyNorm),
+                    rotation: rotation, firstPosition: position, layout: .rowsHeadsElements,
+                    output: try cache.keys.view(added, offset: position * keyWidth))
+                try operations.attention.recordSplit(
+                    in: recorder, input: projected, columnOffset: queryWidth + keyWidth, layout: .rowsHeadsElements,
+                    output: try cache.values.view(added, offset: position * keyWidth))
+            }
+            try operations.attention.recordCachedAttention(
+                in: recorder, queries: queries, keys: keys, values: values, causalFrom: position, output: attended)
+        }
+        try operations.recordFew(module.output, in: recorder, input: attended, output: state, accumulates: true)
     }
 
     private func recordCrossAttention(
         _ module: CrossAttention, _ cache: Cache, in recorder: CommandRecorder, state: Tensor
     ) throws {
         let decoder = architecture.decoder, rows = state.shape[0]
-        let projected = try workspace.expanded.view([rows, decoder.heads * decoder.headWidth])
-        try operations.record(
-            module.query, in: recorder, input: try recordNorm(module.norm, in: recorder, state: state),
-            output: projected)
-        let queries = try workspace.queries.view([rows, decoder.heads, decoder.headWidth])
-        try operations.attention.recordSplit(
-            in: recorder, input: projected, norm: .init(weight: module.queryNorm, epsilon: architecture.normEpsilon),
-            layout: .rowsHeadsElements, output: queries)
+        let queries = try workspace.queries.view([rows, decoder.heads * decoder.headWidth])
+        try operations.recordFew(
+            module.query, in: recorder, input: state, norm: norm(module.norm), output: queries)
 
         let memory = [memoryFrames, decoder.heads, decoder.headWidth]
         let attended = try workspace.gated.view([rows, decoder.heads * decoder.headWidth])
         try operations.attention.recordCachedAttention(
-            in: recorder, queries: queries, keys: try cache.memoryKeys.view(memory),
+            in: recorder, queries: try queries.view([rows, decoder.heads, decoder.headWidth]),
+            queryNorm: norm(module.queryNorm), keys: try cache.memoryKeys.view(memory),
             values: try cache.memoryValues.view(memory), output: attended)
-        try operations.record(module.output, in: recorder, input: attended, output: state, addingTo: 1)
+        try operations.recordFew(module.output, in: recorder, input: attended, output: state, accumulates: true)
     }
 
     private func recordFeedForward(_ module: FeedForward, in recorder: CommandRecorder, state: Tensor) throws {
         let rows = state.shape[0], width = architecture.decoder.feedForwardWidth
-        let expanded = try workspace.expanded.view([rows, width * 2])
         let gated = try workspace.gated.view([rows, width])
-        try operations.record(
-            module.input, in: recorder, input: try recordNorm(module.norm, in: recorder, state: state),
-            output: expanded)
-        try operations.layers.recordGate(.silu, in: recorder, input: expanded, output: gated)
-        try operations.record(module.output, in: recorder, input: gated, output: state, addingTo: 1)
+        try operations.recordFew(
+            module.input, in: recorder, input: state, norm: norm(module.norm), output: gated, gates: true)
+        try operations.recordFew(module.output, in: recorder, input: gated, output: state, accumulates: true)
     }
 }
 
@@ -225,7 +238,7 @@ extension CohereDecoder {
     }
 
     private struct Workspace {
-        let state, normalized, expanded, gated, queries: Tensor
+        let state, expanded, gated, queries: Tensor
 
         init(context: MetalContext, decoder: CohereModelDescription.Decoder, rows: Int) throws {
             func allocate(_ width: Int) throws -> Tensor {
@@ -233,9 +246,7 @@ extension CohereDecoder {
             }
             let attentionWidth = decoder.heads * decoder.headWidth
             state = try allocate(decoder.width)
-            normalized = try allocate(decoder.width)
-            // Self-attention needs at most three projections of the full width.
-            expanded = try allocate(max(decoder.feedForwardWidth * 2, attentionWidth * 3))
+            expanded = try allocate(attentionWidth * 3)
             gated = try allocate(max(decoder.feedForwardWidth, attentionWidth))
             queries = try allocate(attentionWidth)
         }
