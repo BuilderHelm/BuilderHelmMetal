@@ -9,13 +9,28 @@ struct BHMetal {
 
           info                  Show whether this Mac can run the Metal engines
           inspect <folder>      Check a converted model and show what it contains
+          transcribe <folder> <audio file>…
+                                Transcribe 16 kHz mono files of up to 35 seconds
+          evaluate <folder> <manifest.jsonl> <output.jsonl>
+                                Transcribe every clip of a manifest, for scoring
           benchmark multiply    Time the matrix multiplication kernels
           help                  Show this message
+
+        transcribe and evaluate also accept:
+          --language <code>     Spoken language, such as en. Detected when left out
+          --clean               Leave out fillers and repetitions
         """
 
     static func main() {
         do {
-            switch Array(CommandLine.arguments.dropFirst()) {
+            let arguments = Array(CommandLine.arguments.dropFirst())
+            if let command = arguments.first, ["transcribe", "evaluate"].contains(command),
+               let options = Transcription.Options(Array(arguments.dropFirst())),
+               command == "transcribe" || options.inputs.count == 2 {
+                try command == "transcribe" ? Transcription.run(options) : Transcription.evaluate(options)
+                return
+            }
+            switch arguments {
             case ["info"]: try info()
             case let arguments where arguments.count == 2 && arguments[0] == "inspect":
                 try ArchiveInspection.run(folder: URL(filePath: arguments[1]))
