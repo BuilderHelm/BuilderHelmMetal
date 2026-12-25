@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Build and test
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: swift --version && xcodebuild -version
+      - name: Release build
+        run: swift build -c release
+      - name: Tests
+        run: swift test
+      # GPU tests are skipped on machines without Metal 4. This records whether they ran.
+      - name: GPU support on this runner
+        run: .build/release/bhmetal info || echo "::notice::This runner has no Metal 4 GPU, so the GPU tests were skipped."
