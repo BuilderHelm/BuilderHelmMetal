@@ -15,6 +15,8 @@ struct BHMetal {
                                 Transcribe every clip of a manifest, for scoring
           benchmark model <folder> <audio file>
                                 Time each stage and kernel on one clip
+          benchmark endurance <folder> <manifest.jsonl> <minutes>
+                                Dictate for a long time and watch speed and memory
           benchmark multiply    Time the matrix multiplication kernels
           help                  Show this message
 
@@ -23,7 +25,7 @@ struct BHMetal {
           --clean               Leave out fillers and repetitions
         """
 
-    static func main() {
+    static func main() async {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
             if let command = arguments.first, ["transcribe", "evaluate"].contains(command),
@@ -39,6 +41,11 @@ struct BHMetal {
             case ["benchmark", "multiply"]: try MultiplyBenchmark.run()
             case let arguments where arguments.count == 4 && arguments.starts(with: ["benchmark", "model"]):
                 try ModelBenchmark.run(modelFolder: URL(filePath: arguments[2]), audio: URL(filePath: arguments[3]))
+            case let arguments where arguments.count == 5 && arguments.starts(with: ["benchmark", "endurance"])
+                && Double(arguments[4]) ?? 0 > 0:
+                try await EnduranceBenchmark.run(
+                    modelFolder: URL(filePath: arguments[2]), manifest: URL(filePath: arguments[3]),
+                    minutes: Double(arguments[4])!)
             case ["help"], ["--help"], ["-h"]: print(usage)
             default:
                 FileHandle.standardError.write(Data((usage + "\n").utf8))
