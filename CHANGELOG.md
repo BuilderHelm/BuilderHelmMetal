@@ -1,0 +1,14 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a new minor version can change the API.
+
+## 0.1.0
+
+The first release.
+
+- `CohereTranscribe` runs Cohere Transcribe 2 and Cohere Transcribe 2 Nano on the GPU, in 14 languages, with 8-bit and 4-bit weights.
+- Audio of any length, verbatim or clean transcripts, language detection and cancellation.
+- `prepare()` keeps a model ready while the user speaks.
+- Clips without speech give an empty transcript, and the engine recovers when a model gets stuck in a repetition.
+- `bhmetal` transcribes files, checks converted models and runs benchmarks.
+- Tools convert Cohere's checkpoints, compare them with the official implementation and measure accuracy.
