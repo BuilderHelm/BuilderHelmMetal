@@ -85,7 +85,9 @@ extension MetalContext {
             throw MetalRuntimeError.invalidShape(
                 "\(shape) \(elementType) needs \(tensor.byteCount) bytes, got \(byteCount)")
         }
-        values.withUnsafeBytes { tensor.buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: byteCount) }
+        // Not `values.withUnsafeBytes`: in optimized builds, Swift 6.3 lets a closure that ends in this copy
+        // overwrite the register that reports errors, and the caller then crashes on an error nobody threw.
+        tensor.buffer.contents().copyMemory(from: values, byteCount: byteCount)
         return tensor
     }
 }

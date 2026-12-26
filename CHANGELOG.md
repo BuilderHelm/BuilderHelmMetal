@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a new minor version can change the API.
 
+## 0.1.2
+
+- Fixes a crash when an app built for release with Swift 6.3 (Xcode 26) prepares a model or transcribes. The compiler let a closure overwrite the register that reports errors. Version 0.1.1 also has this crash, so please use 0.1.2.
+
 ## 0.1.1
 
 - Fixes a crash when an app built with Xcode 26 opens a model. The app contained the kernel sources, but the package looked for them in the wrong folder.

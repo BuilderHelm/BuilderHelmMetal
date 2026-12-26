@@ -50,7 +50,7 @@ After changing `archive.py`, update the fixture that the Swift tests read. `Tool
 ## Release
 
 1. Update `CHANGELOG.md`, the results in `README.md` and in `ModelCards/`, and the version in the `README.md` example.
-2. Run all tests on a Mac with Metal 4, with both models converted.
+2. Run all tests on a Mac with Metal 4, with both models converted. Run them in release mode too, with the oldest Swift version that apps use, because the optimizer differs between versions and debug builds don't show its faults.
 3. If the weights or model cards changed, run `uv run release.py` in `Tools/`. It writes the folders for Hugging Face to `Models/release/`. Upload each one, then download it again and run `bhmetal inspect` on it:
 
    ```bash
