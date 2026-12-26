@@ -54,7 +54,7 @@ swift run -c release bhmetal transcribe Models/Nano recording.m4a --language en
 Add the package to `Package.swift`, or in Xcode with File › Add Package Dependencies:
 
 ```swift
-.package(url: "https://github.com/BuilderHelm/BuilderHelmMetal.git", from: "0.1.1")
+.package(url: "https://github.com/BuilderHelm/BuilderHelmMetal.git", from: "0.1.2")
 ```
 
 Your app downloads the model and passes its folder:
