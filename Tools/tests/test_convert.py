@@ -88,6 +88,37 @@ def test_stops_at_tensors_it_does_not_know(checkpoint, tmp_path):
         convert(tmp_path / "model.safetensors", tmp_path / "archive", "float16")
 
 
+def test_clean_layers_are_added_beside_the_others(checkpoint, tmp_path):
+    prefix = "transf_decoder._decoder.layers."
+    layers = {name: tensor * 1.5 for name, tensor in load_file(checkpoint).items() if name.startswith(prefix)}
+    tuned = tmp_path / "clean-layers.safetensors"
+    save_file(layers, tuned)
+    save_file({**load_file(checkpoint), **layers}, tmp_path / "whole.safetensors")
+
+    writer = ArchiveWriter(tmp_path / "both")
+    with safe_open(checkpoint, "pt") as tensors:
+        Converter(tensors, writer, "int8-int4").convert(LAYERS, LAYERS)
+    with safe_open(tuned, "pt") as tensors:
+        Converter(tensors, writer, "int8-int4").convert_clean_layers(LAYERS)
+    writer.finish({})
+    both = Archive(tmp_path / "both")
+
+    # Each style gets exactly what a model of its own would have.
+    verbatim = convert(checkpoint, tmp_path / "verbatim", "int8-int4")
+    clean = convert(tmp_path / "whole.safetensors", tmp_path / "clean", "int8-int4")
+    added = {name for name in both.tensors if name.startswith("decoder.cleanLayers.")}
+    assert both.tensors.keys() - added == verbatim.tensors.keys()
+    assert {name.replace("cleanLayers", "layers") for name in added} == {
+        name for name in clean.tensors if name.startswith("decoder.layers.")}
+    assert all((both[name] == verbatim[name]).all() for name in verbatim.tensors)
+    assert all((both[name] == clean[name.replace("cleanLayers", "layers")]).all() for name in added)
+
+
+def test_clean_layers_come_alone(checkpoint, tmp_path):
+    with safe_open(checkpoint, "pt") as tensors, pytest.raises(ValueError, match="unexpected"):
+        Converter(tensors, ArchiveWriter(tmp_path), "float16").convert_clean_layers(LAYERS)
+
+
 @pytest.mark.parametrize("element_type, limit", [("int8", 127), ("int4", 8)])
 def test_quantize_keeps_every_row_close(element_type, limit):
     torch.manual_seed(3)

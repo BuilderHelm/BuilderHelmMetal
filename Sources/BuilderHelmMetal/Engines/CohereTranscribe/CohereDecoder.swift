@@ -13,6 +13,8 @@ final class CohereDecoder {
     /// A smaller, less exact copy of the embedding for finding likely tokens.
     private let shortlist: Linear?
     private let layers: [Layer]
+    /// Layers trained for clean transcripts only. Cohere's own models use the same ones for both styles.
+    private let cleanLayers: [Layer]?
     private let outputNorm: Tensor
     private let rotation: Tensor
     private let caches: [Cache]
@@ -20,6 +22,8 @@ final class CohereDecoder {
 
     /// Encoder frames available to cross-attention, set by `recordMemory`.
     private var memoryFrames = 0
+    /// The layers for the current clip, set by `recordMemory`.
+    private var activeLayers: [Layer]
 
     init(context: MetalContext, operations: CohereOperations, weights: CohereWeights, encoderFrames: Int) throws {
         self.operations = operations
@@ -27,7 +31,11 @@ final class CohereDecoder {
         encoderProjection = try weights.linear("decoder.encoderProjection", hasBias: false)
         embedding = try weights.linear("decoder.embedding", hasBias: false)
         shortlist = try weights.optionalLinear("decoder.embedding.shortlist")
-        layers = try (0..<architecture.decoder.layers).map { try Layer(weights, name: "decoder.layers.\($0)") }
+        let indices = 0..<architecture.decoder.layers
+        layers = try indices.map { try Layer(weights, name: "decoder.layers.\($0)") }
+        cleanLayers = weights.hasTensors(in: "decoder.cleanLayers")
+            ? try indices.map { try Layer(weights, name: "decoder.cleanLayers.\($0)") } : nil
+        activeLayers = layers
         outputNorm = try weights.tensor("decoder.outputNorm")
         rotation = try context.makeRotation(
             positions: Self.maximumTokens, headWidth: architecture.decoder.headWidth,
@@ -40,13 +48,16 @@ final class CohereDecoder {
             context: context, decoder: decoder, rows: max(Self.maximumTokens, encoderFrames))
     }
 
-    /// Computes the keys and values that every layer reads from the encoder's output.
-    func recordMemory(in recorder: CommandRecorder, encoderOutput: Tensor) throws {
+    /// Starts a clip: computes the keys and values that every layer reads from the encoder's output.
+    ///
+    /// - Parameter isVerbatim: Chooses the layers for this and all following steps of the clip.
+    func recordMemory(in recorder: CommandRecorder, encoderOutput: Tensor, isVerbatim: Bool) throws {
+        activeLayers = isVerbatim ? layers : cleanLayers ?? layers
         let decoder = architecture.decoder
         let frames = encoderOutput.shape[0], attentionWidth = decoder.heads * decoder.headWidth
         let projected = try workspace.state.view([frames, decoder.width])
         try operations.record(encoderProjection, in: recorder, input: encoderOutput, output: projected)
-        for (layer, cache) in zip(layers, caches) {
+        for (layer, cache) in zip(activeLayers, caches) {
             let pairs = try workspace.expanded.view([frames, attentionWidth * 2])
             try operations.record(layer.crossAttention.memory, in: recorder, input: projected, output: pairs)
             let shape = [frames, decoder.heads, decoder.headWidth]
@@ -72,7 +83,7 @@ final class CohereDecoder {
         let state = try workspace.state.view([rows, decoder.width])
         try operations.layers.recordEmbedding(
             in: recorder, tokens: tokens, weights: embedding.weight, scales: embedding.scale, output: state)
-        for (layer, cache) in zip(layers, caches) {
+        for (layer, cache) in zip(activeLayers, caches) {
             try recordSelfAttention(layer.selfAttention, cache, in: recorder, state: state, position: position)
             try recordCrossAttention(layer.crossAttention, cache, in: recorder, state: state)
             try recordFeedForward(layer.feedForward, in: recorder, state: state)

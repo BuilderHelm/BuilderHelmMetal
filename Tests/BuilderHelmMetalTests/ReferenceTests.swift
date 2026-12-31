@@ -90,7 +90,7 @@ struct ReferenceTests {
             let logits = try context.makeTensor(shape: [tokens.count, vocabularySize], elementType: .float16)
             let input = try context.makeTensor(shape: [tokens.count], elementType: .int32, values: tokens)
             try context.run("decoder") {
-                try engine.decoder.recordMemory(in: $0, encoderOutput: try #require(output))
+                try engine.decoder.recordMemory(in: $0, encoderOutput: try #require(output), isVerbatim: true)
                 let hidden = try engine.decoder.record(in: $0, tokens: input, position: 0)
                 try engine.decoder.recordLogits(in: $0, input: hidden, output: logits)
             }
