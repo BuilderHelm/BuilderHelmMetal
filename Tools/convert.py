@@ -131,7 +131,15 @@ class Converter:
         for index in range(decoder_layers):
             self._decoder_layer(f"decoder.layers.{index}", f"{decoder}.layers.{index}")
         self._vector("decoder.outputNorm", f"{decoder}.final_norm.weight")
+        self._finish()
 
+    def convert_clean_layers(self, decoder_layers: int) -> None:
+        """Adds decoder layers for clean transcripts, from a checkpoint that holds nothing else."""
+        for index in range(decoder_layers):
+            self._decoder_layer(f"decoder.cleanLayers.{index}", f"transf_decoder._decoder.layers.{index}")
+        self._finish()
+
+    def _finish(self) -> None:
         unexpected = [name for name in self._remaining if not any(re.fullmatch(p, name) for p in UNUSED)]
         if unexpected:
             raise ValueError(f"unexpected checkpoint tensors: {sorted(unexpected)}")
@@ -289,14 +297,20 @@ def convert(model: str, precision: str, output: Path) -> None:
     started = time.monotonic()
     source, folder = SOURCES[model], source_folder(model)
     weights = folder / "model.safetensors"
-    if file_sha256(weights) != source["sha256"]:
-        raise SystemExit(f"{weights} doesn't match the pinned checksum; run sources.py again")
+    # A fine-tuned model can have separate decoder layers for clean transcripts.
+    clean_layers = folder / "clean-layers.safetensors" if "cleanLayersSHA256" in source else None
+    for file, checksum in [(weights, source["sha256"]), (clean_layers, source.get("cleanLayersSHA256"))]:
+        if file and file_sha256(file) != checksum:
+            raise SystemExit(f"{file} doesn't match the pinned checksum; run sources.py again")
 
     config = json.loads((folder / "config.json").read_text())
     shape = architecture(config)
     writer = ArchiveWriter(output)
     with safe_open(weights, "pt") as checkpoint, torch.no_grad():
         Converter(checkpoint, writer, precision).convert(shape["encoder"]["layers"], shape["decoder"]["layers"])
+    if clean_layers:
+        with safe_open(clean_layers, "pt") as checkpoint, torch.no_grad():
+            Converter(checkpoint, writer, precision).convert_clean_layers(shape["decoder"]["layers"])
     tokenizer = output / "tokenizer.json"
     shutil.copyfile(folder / "tokenizer.json", tokenizer)
     writer.finish({

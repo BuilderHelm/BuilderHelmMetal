@@ -38,6 +38,8 @@ The converter prepares the weights for the engine:
 
 The `int8` and `int8-int4` models also hold `decoder.embedding.shortlist`, a 2-bit copy of the embedding. The engine uses it to find likely tokens, then decides between them with the int8 embedding.
 
+A fine-tuned model can also hold `decoder.cleanLayers.<index>.*`, a second set of decoder layers for clean transcripts. `decoder.layers` then serves verbatim ones only. Both use the same encoder, embedding, encoder projection and output normalization. To convert such a model, put the second set in `clean-layers.safetensors` beside the checkpoint, with the names of the first set, and its checksum in the model's `cleanLayersSHA256` in `sources.py`.
+
 The word timestamp heads aren't converted yet. The converter stops if a checkpoint holds any other tensor it doesn't know.
 
 ## Precision

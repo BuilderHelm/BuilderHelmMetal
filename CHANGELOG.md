@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a new minor version can change the API.
 
+## Unreleased
+
+- A model can have separate decoder layers for clean transcripts, beside the ones for verbatim transcripts. Both share one encoder. Existing models work as before.
+
 ## 0.1.2
 
 - Fixes a crash when an app built for release with Swift 6.3 (Xcode 26) prepares a model or transcribes. The compiler let a closure overwrite the register that reports errors. Version 0.1.1 also has this crash, so please use 0.1.2.

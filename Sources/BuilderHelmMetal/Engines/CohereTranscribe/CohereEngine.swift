@@ -27,6 +27,12 @@ package final class CohereEngine {
         package var total: Duration { features + encoder + decoder }
     }
 
+    /// What to ask of the model for one recording.
+    private struct Request {
+        let prompt: [Int32]
+        let isVerbatim: Bool
+    }
+
     let context: MetalContext
     let encoder: CohereEncoder
     let decoder: CohereDecoder
@@ -81,14 +87,15 @@ package final class CohereEngine {
         _ samples: [Float], language: String?, isVerbatim: Bool, addsDither: Bool,
         checkCancellation: () throws -> Void = {}
     ) throws -> Result {
-        let prompt = try tokenizer.prompt(language: language, isVerbatim: isVerbatim)
+        let request = Request(
+            prompt: try tokenizer.prompt(language: language, isVerbatim: isVerbatim), isVerbatim: isVerbatim)
         var texts: [String] = [], tokens: [Int32] = [], timing = Timing()
         for part in CohereLongAudio.split(samples) {
             try checkCancellation()
             let clip = part.count == samples.count ? samples : Array(samples[part])
-            guard try containsSpeech(clip, prompt: prompt, timing: &timing) else { continue }
+            guard try containsSpeech(clip, request: request, timing: &timing) else { continue }
             let transcripts = try transcribeAvoidingRepetition(
-                clip, prompt: prompt, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
+                clip, request: request, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
             tokens += transcripts.joined()
             texts += transcripts.map(tokenizer.text)
         }
@@ -100,12 +107,12 @@ package final class CohereEngine {
     /// The model invents words for short clips without speech, such as an accidental press of a
     /// key. With silence added it rarely does, but then it misses more of the real words. So the
     /// clip with silence only shows whether there is speech.
-    private func containsSpeech(_ samples: [Float], prompt: [Int32], timing: inout Timing) throws -> Bool {
+    private func containsSpeech(_ samples: [Float], request: Request, timing: inout Timing) throws -> Bool {
         guard samples.count >= Self.minimumSamples else { return false }
         guard samples.count < Self.sampleRate else { return true }
         let padded = samples + [Float](repeating: 0, count: Self.sampleRate - samples.count)
         // An empty transcript can start with a lone space, so one token isn't enough.
-        let tokens = try transcribeClip(padded, prompt: prompt, addsDither: true, maximumTokens: 2, timing: &timing)
+        let tokens = try transcribeClip(padded, request: request, addsDither: true, maximumTokens: 2, timing: &timing)
         return !tokenizer.text(for: tokens).isEmpty
     }
 
@@ -116,11 +123,11 @@ package final class CohereEngine {
     ///
     /// - Returns: The tokens of each piece.
     private func transcribeAvoidingRepetition(
-        _ samples: [Float], prompt: [Int32], addsDither: Bool, timing: inout Timing,
+        _ samples: [Float], request: Request, addsDither: Bool, timing: inout Timing,
         checkCancellation: () throws -> Void
     ) throws -> [[Int32]] {
         let tokens = try transcribeClip(
-            samples, prompt: prompt, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
+            samples, request: request, addsDither: addsDither, timing: &timing, checkCancellation: checkCancellation)
         let end = description.architecture.tokens.end
         guard tokens.last != end, let repetition = CohereRepetition(transcript: tokens, samples: samples.count) else {
             return [tokens]
@@ -130,14 +137,14 @@ package final class CohereEngine {
         }
         return try [samples[..<middle], samples[middle...]].flatMap { half in
             try transcribeAvoidingRepetition(
-                Array(half), prompt: prompt, addsDither: addsDither, timing: &timing,
+                Array(half), request: request, addsDither: addsDither, timing: &timing,
                 checkCancellation: checkCancellation)
         }
     }
 
     /// Runs the model on up to 35 seconds of audio. Stops early when the model is stuck.
     private func transcribeClip(
-        _ samples: [Float], prompt: [Int32], addsDither: Bool, maximumTokens: Int = CohereDecoder.maximumTokens,
+        _ samples: [Float], request: Request, addsDither: Bool, maximumTokens: Int = CohereDecoder.maximumTokens,
         timing: inout Timing, checkCancellation: () throws -> Void = {}
     ) throws -> [Int32] {
         let clock = ContinuousClock()
@@ -147,11 +154,11 @@ package final class CohereEngine {
         let extracted = clock.now
         let encoding = try context.submit("encoder") { recorder in
             let output = try encoder.record(in: recorder, features: features)
-            try decoder.recordMemory(in: recorder, encoderOutput: output)
+            try decoder.recordMemory(in: recorder, encoderOutput: output, isVerbatim: request.isVerbatim)
         }
         var encoded = extracted
         let tokens = try generate(
-            prompt: prompt, maximumTokens: maximumTokens,
+            prompt: request.prompt, maximumTokens: maximumTokens,
             isStuck: { CohereRepetition(transcript: $0, samples: samples.count) != nil },
             checkCancellation: checkCancellation
         ) {
@@ -191,7 +198,7 @@ package final class CohereEngine {
         return Profile(
             encoder: try context.profile { recorder in
                 let output = try encoder.record(in: recorder, features: features)
-                try decoder.recordMemory(in: recorder, encoderOutput: output)
+                try decoder.recordMemory(in: recorder, encoderOutput: output, isVerbatim: true)
             },
             prompt: try step(tokens, position: 0),
             step: try step(tokens.view([1]), position: position))

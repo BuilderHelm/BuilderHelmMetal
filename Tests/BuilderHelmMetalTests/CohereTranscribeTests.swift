@@ -117,6 +117,48 @@ struct CohereTranscribeTests {
         }
     }
 
+    /// Swaps layers inside a copy of the manifest. A style with wrong layers gives another transcript.
+    @Test("a model can have separate layers for clean transcripts")
+    func cleanLayers() throws {
+        let original = LocalModels.converted(model, "float16"), context = try #require(sharedContext)
+        let samples = try english()
+        func tokens(_ engine: CohereEngine, isVerbatim: Bool) throws -> [Int32] {
+            try engine.transcribe(samples, language: "en", isVerbatim: isVerbatim, addsDither: false).tokens
+        }
+        let engine = try CohereEngine(modelFolder: original, context: context)
+        let verbatim = try tokens(engine, isVerbatim: true), clean = try tokens(engine, isVerbatim: false)
+
+        for damagesClean in [true, false] {
+            let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for file in ["tensors.bin", "tokenizer.json"] {
+                try FileManager.default.createSymbolicLink(
+                    at: folder.appending(path: file),
+                    withDestinationURL: original.appending(path: file).resolvingSymlinksInPath())
+            }
+            let contents = try Data(contentsOf: original.appending(path: "manifest.json"))
+            var manifest = try #require(try JSONSerialization.jsonObject(with: contents) as? [String: Any])
+            var tensors = try #require(manifest["tensors"] as? [String: Any])
+            let count = engine.description.architecture.decoder.layers
+            for (name, tensor) in tensors where name.hasPrefix("decoder.layers.") {
+                let parts = name.split(separator: ".", maxSplits: 3)
+                let index = try #require(Int(parts[2]))
+                let reversed = "\(count - 1 - index).\(parts[3])"
+                tensors["decoder.cleanLayers." + (damagesClean ? reversed : "\(index).\(parts[3])")] = tensor
+                if !damagesClean { tensors["decoder.layers." + reversed] = tensor }
+            }
+            manifest["tensors"] = tensors
+            try JSONSerialization.data(withJSONObject: manifest).write(to: folder.appending(path: "manifest.json"))
+
+            let changed = try CohereEngine(modelFolder: folder, context: context)
+            for _ in 0..<2 {  // The styles take turns, so one must not leave anything behind for the other.
+                #expect(try (tokens(changed, isVerbatim: true) == verbatim) == damagesClean)
+                #expect(try (tokens(changed, isVerbatim: false) == clean) == !damagesClean)
+            }
+        }
+    }
+
     @Test("rejects audio that isn't a number")
     func invalidAudio() async throws {
         let recognizer = try await makeRecognizer()

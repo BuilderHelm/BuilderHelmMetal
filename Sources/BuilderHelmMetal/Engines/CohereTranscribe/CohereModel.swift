@@ -115,6 +115,11 @@ struct CohereWeights {
 
     func tensor(_ name: String) throws -> Tensor { try archive.tensor(name) }
 
+    /// Whether the model has an optional part.
+    func hasTensors(in part: String) -> Bool {
+        archive.tensors.keys.contains { $0.hasPrefix("\(part).") }
+    }
+
     /// A matrix that only some precisions include.
     func optionalLinear(_ name: String) throws -> Linear? {
         archive.tensors["\(name).weight"] == nil ? nil : try linear(name, hasBias: false)
