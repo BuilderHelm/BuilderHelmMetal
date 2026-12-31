@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0.0, a new minor version can change the API.
 
-## Unreleased
+## 0.2.0
 
 - A model can have separate decoder layers for clean transcripts, beside the ones for verbatim transcripts. Both share one encoder. Existing models work as before.
 
